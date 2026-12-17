@@ -1,0 +1,43 @@
+# ShiniAdminTask Dependencies
+
+# Core dependencies
+PyQt6>=6.6
+psutil>=5.9
+pyinstaller>=6.0
+
+# Hardware monitoring
+wmi>=1.5
+pywin32>=306
+
+# Network/GeoIP
+geoip2>=4.7
+aiohttp>=3.9
+
+# AI/MCP
+aiohttp>=3.9
+
+# Charts/Visualization
+matplotlib>=3.7
+Pillow>=10.0
+
+# GeoIP
+geoip2>=4.7
+
+# YARA
+yara-python>=4.3
+
+# Delta updates
+bsdiff4>=1.2
+
+# Global hotkeys
+keyboard>=0.13
+
+# Packaging (for MSIX)
+# msix-packaging (optional, for MSIX builds)
+
+# Development
+pytest>=7.4
+black>=23.0
+flake8>=6.0
+mypy>=1.0
+PY
