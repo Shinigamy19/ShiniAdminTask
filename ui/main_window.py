@@ -730,9 +730,11 @@ class MainWindow(QtWidgets.QMainWindow):
         cpu_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.table.setItem(row, 3, cpu_item)
 
-        uptime = time.time() - p.create_time if p.create_time else 0
-        time_item = NumericItem(self._fmt_uptime(uptime))
-        time_item.setData(QtCore.Qt.ItemDataRole.UserRole, uptime)
+        # Processes whose start time is unreadable report 0; show a dash
+        # instead of a misleading "0s" uptime.
+        uptime = time.time() - p.create_time if p.create_time else None
+        time_item = NumericItem("—" if uptime is None else self._fmt_uptime(uptime))
+        time_item.setData(QtCore.Qt.ItemDataRole.UserRole, uptime if uptime is not None else 0)
         time_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.table.setItem(row, 4, time_item)
 
@@ -795,8 +797,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 cpu_item.setData(QtCore.Qt.ItemDataRole.UserRole, p.cpu_percent)
 
         time_item = self.table.item(row, 4)
-        up = time.time() - p.create_time if p.create_time else 0
-        time_txt = self._fmt_uptime(up)
+        up = time.time() - p.create_time if p.create_time else None
+        time_txt = "—" if up is None else self._fmt_uptime(up)
         if time_item is not None and time_item.text() != time_txt:
             time_item.setText(time_txt)
 
