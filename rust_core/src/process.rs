@@ -9,6 +9,108 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use sysinfo::{Process, ProcessStatus, System, Pid};
 
+/// Count threads per PID with one ToolHelp snapshot over all threads.
+/// sysinfo 0.30 does not expose a per-process thread count on Windows.
+fn thread_counts_by_pid() -> HashMap<u32, u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+
+    let mut counts: HashMap<u32, u32> = HashMap::new();
+    unsafe {
+        let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) {
+            Ok(handle) if !handle.is_invalid() => handle,
+            _ => return counts,
+        };
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        if Thread32First(snapshot, &mut entry).is_ok() {
+            loop {
+                *counts.entry(entry.th32OwnerProcessID).or_insert(0) += 1;
+                if Thread32Next(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    counts
+}
+
+/// Resolve the owning account name for a process via its access token
+/// (OpenProcessToken + LookupAccountSidW). Returns an empty string when the
+/// token cannot be read (protected processes).
+fn username_for_pid(pid: u32) -> String {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{
+        GetTokenInformation, LookupAccountSidW, TokenUser, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => handle,
+            Err(_) => return String::new(),
+        };
+        let mut token = Default::default();
+        if OpenProcessToken(handle, TOKEN_QUERY, &mut token).is_err() {
+            let _ = CloseHandle(handle);
+            return String::new();
+        }
+        let mut size = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
+        if size == 0 {
+            let _ = CloseHandle(token);
+            let _ = CloseHandle(handle);
+            return String::new();
+        }
+        let mut buf = vec![0u8; size as usize];
+        let result = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut _),
+            size,
+            &mut size,
+        );
+        let _ = CloseHandle(token);
+        let _ = CloseHandle(handle);
+        if result.is_err() {
+            return String::new();
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid = user.User.Sid;
+        let mut name_len = 0u32;
+        let mut domain_len = 0u32;
+        let mut sid_type = Default::default();
+        let _ = LookupAccountSidW(None, sid, PWSTR::null(), &mut name_len, PWSTR::null(), &mut domain_len, &mut sid_type);
+        if name_len == 0 {
+            return String::new();
+        }
+        let mut name = vec![0u16; name_len as usize];
+        let mut domain = vec![0u16; domain_len.max(1) as usize];
+        if LookupAccountSidW(
+            None,
+            sid,
+            PWSTR(name.as_mut_ptr()),
+            &mut name_len,
+            PWSTR(domain.as_mut_ptr()),
+            &mut domain_len,
+            &mut sid_type,
+        )
+        .is_ok()
+        {
+            return String::from_utf16_lossy(&name[..name_len as usize]);
+        }
+        String::new()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessInfo {
     pub pid: u32,
@@ -108,6 +210,7 @@ impl PyProcessScanner {
     fn scan(&mut self, hide_system: bool) -> PyResult<Vec<PyProcessInfo>> {
         let mut sys = self.system.lock().unwrap();
         sys.refresh_processes();
+        let thread_counts = thread_counts_by_pid();
         sys.refresh_memory();
 
         let mut results = Vec::new();
@@ -119,13 +222,14 @@ impl PyProcessScanner {
 
             let name = proc.name().to_string();
             let exe = proc.exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-            let username = "Unknown".to_string();
+            let username = username_for_pid(pid_u32);
             let status = format!("{:?}", proc.status());
-            let create_time = proc.start_time() as f64 / 1_000_000_000.0;
+            // sysinfo start_time() is already seconds since the Unix epoch.
+            let create_time = proc.start_time() as f64;
             let cpu_percent = proc.cpu_usage() as f64;
             let rss_bytes = proc.memory();
             let vms_bytes = proc.virtual_memory();
-            let num_threads = 0;
+            let num_threads = thread_counts.get(&pid_u32).copied().unwrap_or(0);
             let parent_pid = proc.parent().map(|p| p.as_u32());
             let command_line = proc.cmd().join(" ");
 
@@ -192,13 +296,14 @@ impl PyProcessScanner {
         if let Some(proc) = sys.process((pid as usize).into()) {
             let name = proc.name().to_string();
             let exe = proc.exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-            let username = "Unknown".to_string();
+            let username = username_for_pid(pid);
             let status = format!("{:?}", proc.status());
-            let create_time = proc.start_time() as f64 / 1_000_000_000.0;
+            // sysinfo start_time() is already seconds since the Unix epoch.
+            let create_time = proc.start_time() as f64;
             let cpu_percent = proc.cpu_usage() as f64;
             let rss_bytes = proc.memory();
             let vms_bytes = proc.virtual_memory();
-            let num_threads = 0;
+            let num_threads = thread_counts_by_pid().get(&pid).copied().unwrap_or(0);
             let parent_pid = proc.parent().map(|p| p.as_u32());
             let command_line = proc.cmd().join(" ");
             let is_system = self.is_system_process(&name, &exe);
