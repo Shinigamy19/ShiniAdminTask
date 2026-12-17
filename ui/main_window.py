@@ -316,8 +316,10 @@ DEFAULT_ALERT_RULES = [
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self):
+    def __init__(self, start_tab: str = ""):
         super().__init__()
+        # Attribute name of the tab widget to open on start (--tab).
+        self._start_tab = start_tab
         self.setWindowTitle("ShiniAdminTask - Administrador de Tareas")
         self.resize(1100, 700)
 
@@ -507,6 +509,9 @@ class MainWindow(QtWidgets.QMainWindow):
         plugins_layout.setContentsMargins(0, 0, 0, 0)
         plugins_layout.setSpacing(8)
         self._build_plugins_tab(plugins_layout)
+
+        if self._start_tab:
+            self.tabs.setCurrentWidget(getattr(self, self._start_tab))
 
         # Top bar (memory summary + controls) - in processes tab
         top = QtWidgets.QHBoxLayout()
@@ -3601,7 +3606,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         monitor = self._plugins_pending.pop(0)
         if not monitor.available():
-            self._plugins_rows[monitor.name] = [("Monitor", monitor.name, "No disponible", "CLI no encontrado")]
+            self._plugins_rows[monitor.name] = [(monitor.name, "—", "No disponible", "CLI no encontrado")]
             self._next_plugin()
             return
         self._plugin_loader = PluginsLoader(monitor)

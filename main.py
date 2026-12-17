@@ -43,13 +43,37 @@ from PyQt6 import QtWidgets
 from ui.main_window import MainWindow
 
 
+# Mapping for --tab: user-facing tab names as they appear in the tab bar.
+TAB_WIDGETS = {
+    "procesos": "proc_widget",
+    "plugins": "plugins_widget",
+}
+
+
 def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="ShiniAdminTask")
+    parser.add_argument(
+        "--tab",
+        choices=sorted(TAB_WIDGETS),
+        help="tab shown on start",
+    )
+    parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help="start minimized (no focus steal; useful for automated checks)",
+    )
+    args = parser.parse_args()
     try:
         app = QtWidgets.QApplication(sys.argv)
         app.setApplicationName("ShiniAdminTask")
         app.setStyle("Fusion")
-        win = MainWindow()
-        win.show()
+        win = MainWindow(start_tab=TAB_WIDGETS.get(args.tab, ""))
+        if args.minimized:
+            win.showMinimized()
+        else:
+            win.show()
         sys.exit(app.exec())
     except Exception:
         _log_exc("MAIN", *sys.exc_info())
