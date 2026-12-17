@@ -28,30 +28,46 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust core
+        run: cargo build --release
+        working-directory: rust_core
+
+      - name: Copy Rust core into project root
+        run: Copy-Item rust_core\target\release\shini_core.dll shini_core.pyd -Force
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
           cache: 'pip'
 
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install pyinstaller bsdiff4 yara-python geoip2 matplotlib pillow geoip2 aiohttp wmi
+          pip install pytest pyinstaller bsdiff4 yara-python geoip2 matplotlib pillow aiohttp wmi
+
+      - name: Run tests
+        run: python -m pytest tests/ -q
 
       - name: Determine version
         id: version
+        shell: pwsh
         run: |
-          if "${{ github.event_name }}" == "workflow_dispatch":
-            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "VERSION=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-          echo "VERSION_NO_V=${{ steps.version.outputs.VERSION }}" >> $GITHUB_OUTPUT
-          echo "VERSION=${{ steps.version.outputs.VERSION }}" >> $GITHUB_OUTPUT
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "VERSION=${{ github.event.inputs.version }}" >> $env:GITHUB_OUTPUT
+          } else {
+            "VERSION=${{ github.ref_name }}" >> $env:GITHUB_OUTPUT
+          }
+          "VERSION_NO_V=${{ steps.version.outputs.VERSION }}" >> $env:GITHUB_OUTPUT
+          "VERSION=${{ steps.version.outputs.VERSION }}" >> $env:GITHUB_OUTPUT
 
       - name: Build with PyInstaller
         run: |
           pyinstaller --noconfirm --windowed --icon "assets/shini.ico" ^
+            --add-binary "shini_core.pyd;." ^
             --hidden-import=win32service ^
             --hidden-import=winreg ^
             --hidden-import=psutil ^
@@ -135,4 +151,3 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-PY
