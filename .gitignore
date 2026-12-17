@@ -21,3 +21,5 @@ shini_core.pyd
 # Local tooling and artifacts
 .atl/
 ui_check.png
+.local/
+.pytest_cache/
