@@ -50,6 +50,7 @@ uuid = { version = "1.7", features = ["v4", "serde"] }
 pyo3-build-config = "0.20"
 rusqlite = { version = "0.30", features = ["bundled"] }
 csv = "1.3"
+ferrisetw = "1.2.0"
 
 [build-dependencies]
 pyo3-build-config = "0.20"

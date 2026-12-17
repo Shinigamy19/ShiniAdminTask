@@ -5,6 +5,7 @@ pub mod process;
 pub mod history;
 pub mod hardware;
 pub mod system;
+pub mod etw;
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -28,6 +29,7 @@ fn shini_core(_py: Python, m: &PyModule) -> PyResult<()> {
     m.add_class::<system::PySystemInfo>()?;
     m.add_class::<system::PyLoadAverage>()?;
     m.add_class::<system::PyMemorySummary>()?;
+    m.add_class::<etw::PyEtwMonitor>()?;
     Ok(())
 }
 
