@@ -142,6 +142,19 @@ class NumericItem(QtWidgets.QTableWidgetItem):
         return super().__lt__(other)
 
 
+class PluginsLoader(QtCore.QThread):
+    """Collects monitor plugin rows off the UI thread (CLIs can take seconds)."""
+
+    finished = QtCore.pyqtSignal(str, list)  # plugin name, rows
+
+    def __init__(self, monitor):
+        super().__init__()
+        self.monitor = monitor
+
+    def run(self):
+        self.finished.emit(self.monitor.name, self.monitor.collect())
+
+
 class ScanWorker(QtCore.QThread):
     finished = QtCore.pyqtSignal(list, dict)
 
@@ -486,6 +499,14 @@ class MainWindow(QtWidgets.QMainWindow):
         alerts_layout.setContentsMargins(0, 0, 0, 0)
         alerts_layout.setSpacing(8)
         self._build_alerts_tab(alerts_layout)
+
+        # Plugins tab (external workload monitors: WSL/Docker/Kubernetes)
+        self.plugins_widget = QtWidgets.QWidget()
+        self.tabs.addTab(self.plugins_widget, "Plugins")
+        plugins_layout = QtWidgets.QVBoxLayout(self.plugins_widget)
+        plugins_layout.setContentsMargins(0, 0, 0, 0)
+        plugins_layout.setSpacing(8)
+        self._build_plugins_tab(plugins_layout)
 
         # Top bar (memory summary + controls) - in processes tab
         top = QtWidgets.QHBoxLayout()
@@ -3536,6 +3557,78 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.information(self, "Limite", f"Limitado a {val} KB/s (aprox via prioridad)")
 
 
+
+    def _build_plugins_tab(self, layout):
+        """External workload monitors (WSL/Docker/Kubernetes) as a simple table."""
+        from core.plugins import PluginRegistry, builtin_monitors
+
+        self._plugin_registry = PluginRegistry()
+        for monitor in builtin_monitors():
+            self._plugin_registry.register(monitor)
+
+        top = QtWidgets.QHBoxLayout()
+        self.plugins_status = QtWidgets.QLabel("Monitores externos: -")
+        refresh_btn = QtWidgets.QPushButton("Refrescar")
+        refresh_btn.clicked.connect(self.refresh_plugins)
+        top.addWidget(self.plugins_status)
+        top.addStretch()
+        top.addWidget(refresh_btn)
+        layout.addLayout(top)
+
+        self.plugins_table = QtWidgets.QTableWidget(0, 4)
+        self.plugins_table.setHorizontalHeaderLabels(
+            ["Monitor", "Nombre", "Estado", "Detalle"]
+        )
+        self.plugins_table.horizontalHeader().setStretchLastSection(True)
+        self.plugins_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.plugins_table.verticalHeader().setVisible(False)
+        layout.addWidget(self.plugins_table)
+        self.refresh_plugins()
+
+    def refresh_plugins(self):
+        """Collect every available monitor off the UI thread."""
+        from core.plugins import builtin_monitors
+
+        self.plugins_table.setRowCount(0)
+        self._plugins_pending = list(builtin_monitors())
+        self._plugins_rows = {}
+        self.plugins_status.setText("Monitores externos: recolectando…")
+        self._next_plugin()
+
+    def _next_plugin(self):
+        if not getattr(self, "_plugins_pending", None):
+            self._plugins_done()
+            return
+        monitor = self._plugins_pending.pop(0)
+        if not monitor.available():
+            self._plugins_rows[monitor.name] = [("Monitor", monitor.name, "No disponible", "CLI no encontrado")]
+            self._next_plugin()
+            return
+        self._plugin_loader = PluginsLoader(monitor)
+        self._plugin_loader.finished.connect(self._on_plugin_rows)
+        self._plugin_loader.start()
+
+    def _on_plugin_rows(self, name: str, rows: list):
+        self._plugins_rows[name] = [
+            (name, "—", "Disponible", "")
+        ] + [
+            (name,
+             str(r.get("name", r.get("Names", "")) or "—"),
+             str(r.get("state", r.get("Status", r.get("STATUS", ""))) or ""),
+             ", ".join(f"{k}={v}" for k, v in list(r.items())[:4]))
+            for r in rows[:200]
+        ]
+        self._next_plugin()
+
+    def _plugins_done(self):
+        self.plugins_table.setRowCount(0)
+        for name in sorted(self._plugins_rows):
+            for row_vals in self._plugins_rows[name]:
+                row = self.plugins_table.rowCount()
+                self.plugins_table.insertRow(row)
+                for col, value in enumerate(row_vals):
+                    self.plugins_table.setItem(row, col, QtWidgets.QTableWidgetItem(value))
+        self.plugins_status.setText("Monitores externos: listo")
 
     def _build_process_tree_tab(self, layout):
         # Toolbar

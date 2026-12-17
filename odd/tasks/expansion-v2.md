@@ -121,6 +121,7 @@ L3: Performance baseline (2026-12, dev machine, release build): cold start (spaw
 **L11** 2026-12-16: T10 COMPLETE - Packaging: MSIX manifest, winget/choco/scoop manifests, portable ZIP, delta updates, EV signing script.
 **L12** 2026-12-16: T11 COMPLETE - UX/UI Polish: Mica/Acrylic backdrop, per-monitor DPI v2, Command palette (Ctrl+K), layout persistence, compact mode (16px rows).
 **L12** 2026-12-16: T12 STARTED - Architecture Migration.
+**L13** 2026-12-17: S11.1 effectively complete: the PyO3 core (scanner, history, hardware) is the active data path and its contract is pinned by tests (see L2). S11.3 complete: daemon.py headless collector with contract tests.
 
 ---
 
