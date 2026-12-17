@@ -23,3 +23,6 @@ shini_core.pyd
 ui_check.png
 .local/
 .pytest_cache/
+
+# Local error log
+shini_error.log
