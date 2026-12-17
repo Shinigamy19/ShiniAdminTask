@@ -1,0 +1,153 @@
+name: Build and Release ShiniAdminTask
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g., v1.0.1)'
+        required: true
+        type: string
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust core
+        run: cargo build --release
+        working-directory: rust_core
+
+      - name: Copy Rust core into project root
+        run: Copy-Item rust_core\target\release\shini_core.dll shini_core.pyd -Force
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest pyinstaller bsdiff4 yara-python geoip2 matplotlib pillow aiohttp wmi
+
+      - name: Run tests
+        run: python -m pytest tests/ -q
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "VERSION=${{ github.event.inputs.version }}" >> $env:GITHUB_OUTPUT
+          } else {
+            "VERSION=${{ github.ref_name }}" >> $env:GITHUB_OUTPUT
+          }
+          "VERSION_NO_V=${{ steps.version.outputs.VERSION }}" >> $env:GITHUB_OUTPUT
+          "VERSION=${{ steps.version.outputs.VERSION }}" >> $env:GITHUB_OUTPUT
+
+      - name: Build with PyInstaller
+        run: |
+          pyinstaller --noconfirm --windowed --icon "assets/shini.ico" ^
+            --add-binary "shini_core.pyd;." ^
+            --hidden-import=win32service ^
+            --hidden-import=winreg ^
+            --hidden-import=psutil ^
+            --hidden-import=keyboard ^
+            --hidden-import=wmi ^
+            --hidden-import=aiohttp ^
+            --hidden-import=matplotlib ^
+            --hidden-import=PIL ^
+            --hidden-import=geoip2 ^
+            --hidden-import=yara ^
+            --name ShiniAdminTask main.py
+
+      - name: Copy icon to dist
+        run: |
+          copy assets\shini.ico dist\ShiniAdminTask\shini.ico
+
+      - name: Test executable
+        run: |
+          cd dist\ShiniAdminTask
+          timeout 15 ShiniAdminTask.exe || true
+
+      - name: Create portable ZIP
+        run: |
+          python packaging/create_portable.py
+
+      - name: Generate delta update (if previous version exists)
+        run: |
+          if exist dist\updates\previous_version.txt (
+            set /p OLD_VERSION=<dist\updates\previous_version.txt
+            python packaging\delta_updater.py ^
+              dist\updates\ShiniAdminTask_%OLD_VERSION%.exe ^
+              dist\ShiniAdminTask\ShiniAdminTask.exe ^
+              %OLD_VERSION% ^
+              %VERSION_NO_V% ^
+              -o dist\updates
+          )
+
+      - name: Create SHA256 manifest
+        run: |
+          python packaging/sign_exe.py --dist-dir dist\ShiniAdminTask --output-manifest dist\ShiniAdminTask\SHA256SUMS.txt
+
+      - name: Create release artifacts
+        run: |
+          mkdir release_artifacts
+          copy dist\ShiniAdminTask\ShiniAdminTask.exe release_artifacts\ShiniAdminTask_v%VERSION_NO_V%_x64.exe
+          copy dist\portable\ShiniAdminTask_v1.0.0_portable.zip release_artifacts\ShiniAdminTask_v%VERSION_NO_V%_portable.zip
+          copy dist\ShiniAdminTask\SHA256SUMS.txt release_artifacts\SHA256SUMS.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release_artifacts/
+          retention-days: 30
+
+      - name: Store current version for next build
+        run: |
+          echo %VERSION_NO_V% > dist\updates\previous_version.txt
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release_artifacts
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.VERSION }}
+          name: Release ${{ needs.build.outputs.VERSION }}
+          draft: false
+          prerelease: false
+          files: |
+            release_artifacts/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chocolatey Package Manifest for ShiniAdminTask -->
+<!-- Save as: shiniadmintask.nuspec -->
+
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>shiniadmintask</id>
+    <version>1.0.0</version>
+    <title>ShiniAdminTask</title>
+    <authors>ShiniAdminTask Team</authors>
+    <owners>ShiniAdminTask Team</owners>
+    <summary>Advanced Windows Task Manager with AI-powered process management, hardware monitoring, and network analysis</title>
+    <description>
+      ShiniAdminTask is a modern, feature-rich replacement for Windows Task Manager.
+      It provides ultra-fast process scanning, AI-powered process management, hardware
+      monitoring, network analysis, and much more.
+
+      Features:
+      - Ultra-fast process scanning via native NtQuerySystemInformation
+      - AI-powered process management with natural language queries
+      - 24h×7d heatmap visualization for CPU, RAM, Disk, Network
+      - Process detail dialog with handles, DLLs, threads, security descriptors
+      - Handle search (find processes locking files)
+      - Strings extraction from process memory (malware analysis)
+      - YARA rule scanner integration
+      - Suspicious pattern detection (base64, PowerShell, URLs, IPs, etc.)
+      - CPU affinity, priority, memory priority, efficiency mode
+      - Process tree with heat colors, suspend/resume, kill tree
+      - Hardware monitoring: CPU, GPU, disks, motherboard, battery
+      - NVMe SMART, GPU VRAM pressure, thermal throttling detection
+      - Network connections with GeoIP, DNS cache, firewall rules
+      - 30-day history with heatmap, CSV export
+      - MCP server for AI access (14+ tools)
+      - Task Manager replacement (Ctrl+Shift+Esc)
+      - Global hotkey (Ctrl+Alt+Esc), system tray
+      - Auto-updater with GitHub releases
+      - Portable, no installation required
+    </description>
+    <projectUrl>https://github.com/ShiniAdminTask/ShiniAdminTask</projectUrl>
+    <projectSourceUrl>https://github.com/ShiniAdminTask/ShiniAdminTask</projectSourceUrl>
+    <docsUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/wiki</docsUrl>
+    <mailingListUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/discussions</mailingListUrl>
+    <bugTrackerUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/issues</bugTrackerUrl>
+    <packageSourceUrl>https://github.com/ShiniAdminTask/ShiniAdminTask</packageSourceUrl>
+    <licenseUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/blob/main/LICENSE</licenseUrl>
+    <copyright>Copyright (c) 2024 ShiniAdminTask Team</copyright>
+    <license type="expression">AGPL-3.0-or-later</license>
+    <licenseUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/blob/main/LICENSE</licenseUrl>
+    <iconUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/raw/main/assets/logo.png</iconUrl>
+    <tags>task-manager process-manager system-monitor hardware-monitoring ai mcp portable</tags>
+    <releaseNotes>
+      Version 1.0.0 - Initial release
+      - Ultra-fast process scanning via NtQuerySystemInformation
+      - AI-powered process management with natural language queries
+      - 24h×7d heatmap visualization for CPU, RAM, Disk, Network
+      - Process detail dialog with handles, DLLs, threads, security descriptors
+      - Handle search (find processes locking files)
+      - Strings extraction from process memory (malware analysis)
+      - YARA rule scanner integration
+      - Suspicious pattern detection (base64, PowerShell, URLs, IPs, etc.)
+      - CPU affinity, priority, memory priority, efficiency mode
+      - Process tree with heat colors, suspend/resume, kill tree
+      - Hardware monitoring: CPU, GPU, disks, motherboard, battery
+      - NVMe SMART, GPU VRAM pressure, thermal throttling detection
+      - Network connections with GeoIP, DNS cache, firewall rules
+      - 30-day history with heatmap, CSV export
+      - MCP server for AI access (14+ tools)
+      - Task Manager replacement (Ctrl+Shift+Esc)
+      - Global hotkey (Ctrl+Alt+Esc), system tray
+      - Auto-updater with GitHub releases
+      - Portable, no installation required
+    </releaseNotes>
+    <dependencies>
+      <dependency id="vcredist140" version="14.0.0" />
+      <dependency id="dotnetfx" version="4.8" />
+    </dependencies>
+  </metadata>
+  <files>
+    <file src="dist\ShiniAdminTask\**" target="tools" />
+  </files>
+</package>
+PY

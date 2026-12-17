@@ -1,0 +1,85 @@
+# Winget Manifest for ShiniAdminTask
+# Save as: ShiniAdminTask.yaml
+
+PackageIdentifier: ShiniAdminTask.ShinAdminTask
+PackageVersion: 1.0.0
+PackageName: ShiniAdminTask
+Publisher: ShiniAdminTask
+PublisherUrl: https://github.com/ShiniAdminTask
+PublisherSupportUrl: https://github.com/ShiniAdminTask/issues
+Author: ShiniAdminTask Team
+PackageName: ShiniAdminTask
+PackageUrl: https://github.com/ShiniAdminTask
+License: AGPL-3.0-or-later
+LicenseUrl: https://github.com/ShiniAdminTask/blob/main/LICENSE
+Copyright: Copyright (c) 2024 ShiniAdminTask Team
+CopyrightUrl: https://github.com/ShiniAdminTask/blob/main/LICENSE
+ShortDescription: Advanced Windows Task Manager with AI-powered process management, hardware monitoring, and network analysis
+Description: |
+  ShiniAdminTask is a modern, feature-rich replacement for Windows Task Manager.
+  It provides ultra-fast process scanning, AI-powered process management, hardware
+  monitoring, network analysis, and much more.
+
+  Features:
+  - Ultra-fast process scanning via native NtQuerySystemInformation
+  - AI-powered process management with natural language queries
+  - 24h×7d heatmap visualization for CPU, RAM, Disk, Network
+  - Process detail dialog with handles, DLLs, threads, security descriptors
+  - Handle search (find processes locking files)
+  - Strings extraction from process memory (malware analysis)
+  - YARA rule scanner integration
+  - Suspicious pattern detection (base64, PowerShell, URLs, IPs, etc.)
+  - CPU affinity, priority, memory priority, efficiency mode
+  - Process tree with heat colors, suspend/resume, kill tree
+  - Hardware monitoring: CPU, GPU, disks, motherboard, battery
+  - NVMe SMART, GPU VRAM pressure, thermal throttling detection
+  - Network connections with GeoIP, DNS cache, firewall rules
+  - 30-day history with heatmap, CSV export
+  - MCP server for AI access (14+ tools)
+  - Task Manager replacement (Ctrl+Shift+Esc)
+  - Global hotkey (Ctrl+Alt+Esc), system tray
+  - Auto-updater with GitHub releases
+  - Portable, no installation required
+
+Moniker: shiniadmintask
+Tags:
+- task-manager
+- process-manager
+- system-monitor
+- hardware-monitoring
+- ai
+- mcp
+- portable
+
+Commands:
+- shiniadmintask
+
+InstallerType: exe
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe
+    InstallerSha256: PLACEHOLDER_SHA256
+    Scope: machine
+    InstallerSwitches:
+      Silent: /SILENT
+      SilentWithProgress: /SILENT
+    InstallerSwitches:
+      Custom: /NORESTART
+    ProductCode: "{SHINI-ADMIN-TASK-GUID}"
+    AppsAndFeaturesEntries:
+      - DisplayName: ShiniAdminTask
+        DisplayVersion: 1.0.0
+        Publisher: ShiniAdminTask
+        InstallDate: 2024-12-15
+  - Architecture: arm64
+    InstallerUrl: https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_arm64.exe
+    InstallerSha256: PLACEHOLDER_SHA256
+    Scope: machine
+    InstallerSwitches:
+      Silent: /SILENT
+      SilentWithProgress: /SILENT
+    ProductCode: "{SHINI-ADMIN-TASK-GUID-ARM64}"
+
+ManifestType: singleton
+ManifestVersion: 1.6.0
+PY

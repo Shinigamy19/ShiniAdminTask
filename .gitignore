@@ -1,0 +1,28 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+.env
+.venv/
+node_modules/
+
+# Rust build artifacts
+rust_core/target/
+
+# Compiled Python extension
+shini_core.pyd
+
+# Local runtime data
+*.db
+*.db-shm
+*.db-wal
+
+# Local tooling and artifacts
+.atl/
+ui_check.png
+.local/
+.pytest_cache/
+
+# Local error log
+shini_error.log
