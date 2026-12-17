@@ -663,6 +663,59 @@ class ProcessScanner:
             return False, str(e)
 
     @staticmethod
+    def get_affinity(pid: int) -> Tuple[bool, int]:
+        try:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False, 0
+            process_mask = ctypes.c_size_t(0)
+            system_mask = ctypes.c_size_t(0)
+            ok = kernel32.GetProcessAffinityMask(
+                handle, ctypes.byref(process_mask), ctypes.byref(system_mask)
+            )
+            kernel32.CloseHandle(handle)
+            if ok:
+                return True, process_mask.value
+            return False, 0
+        except Exception:
+            return False, 0
+
+    @staticmethod
+    def set_affinity(pid: int, affinity_mask: int) -> Tuple[bool, str]:
+        try:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(
+                PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+            )
+            if not handle:
+                return False, "Acceso denegado"
+            ok = kernel32.SetProcessAffinityMask(handle, ctypes.c_size_t(affinity_mask))
+            kernel32.CloseHandle(handle)
+            if ok:
+                return True, "OK"
+            return False, "SetProcessAffinityMask fallo"
+        except Exception as e:
+            return False, str(e)
+
+    @staticmethod
+    def terminate(pid: int, force: bool = True) -> Tuple[bool, str]:
+        try:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+            )
+            if not handle:
+                return False, "Acceso denegado"
+            ok = kernel32.TerminateProcess(handle, 1)
+            kernel32.CloseHandle(handle)
+            if ok:
+                return True, "OK"
+            return False, "TerminateProcess fallo"
+        except Exception as e:
+            return False, str(e)
+
+    @staticmethod
     def kill_process_tree(pid: int) -> Tuple[bool, str]:
         try:
             parent = psutil.Process(pid)

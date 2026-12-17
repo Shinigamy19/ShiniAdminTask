@@ -102,6 +102,10 @@ Transform ShiniAdminTask into the ultimate Windows task manager, surpassing Argu
 
 ## Log
 
+L1: User request: improve ShiniAdminTask using the Argus project as reference (priority: continue expansion-v2 S1-S6, port Argus discipline, measured performance, quality sweep first).
+
+L2: Quality sweep (2026-12): first test suite created (tests/). Fixed in rust_core: create_time was divided by 1e9 (uptime ~20k days in UI), thread count and username hardcoded. Fixed in core: scanner management API did not match the UI contract ((bool, msg) tuples, int priority classes) — suspend/resume/terminate/affinity/priority/trim were broken or no-op with the Rust scanner active; adapters now delegate to the ctypes layer. UI shows a dash for unreadable start times.
+
 **L1** 2026-12-15: Created ODD for full feature expansion. Starting with T1 (Process Details & Handle Search).
 **L2** 2026-12-15: T1 COMPLETE - Process detail dialog with handles, DLLs, threads, security, strings; Handle search dialog; Strings extraction; Double-click to open details; Context menu integration. Core module restructured with proper class hierarchy.
 **L3** 2026-12-15: T2 COMPLETE - CPU affinity dialog with 64-core checklist, hyperthread-aware presets (all/none/physical cores only); Unified priority dialog combining CPU class, I/O priority, Memory priority, Efficiency Mode; Recursive apply to process tree. Context menu integration.

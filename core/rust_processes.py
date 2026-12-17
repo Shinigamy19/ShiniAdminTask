@@ -389,24 +389,116 @@ class ProcessScanner:
                 pass
         return self.scan()
     
-    def set_priority(self, pid: int, priority: str) -> bool:
-        """Set process priority."""
+    # ------------------------------------------------------------------
+    # Management operations.
+    #
+    # The UI contract is a (success, value-or-message) tuple with Windows
+    # priority classes passed as ints. The Rust core only covers some of
+    # these, so everything else delegates to the ctypes implementations
+    # in core.processes. Rust fast paths are kept where the operation
+    # matches (suspend/resume/affinity/IO priority/efficiency mode).
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _ctypes_ops():
+        from core.processes import ProcessScanner as CtypesScanner
+        return CtypesScanner
+
+    def set_priority(self, pid: int, priority_class: int) -> Tuple[bool, str]:
+        """Set process priority from a Windows priority class value."""
+        return self._ctypes_ops().set_priority(pid, priority_class)
+
+    def get_priority(self, pid: int) -> Tuple[bool, int]:
+        """Get the Windows priority class of a process."""
+        return self._ctypes_ops().get_priority(pid)
+
+    def set_affinity(self, pid: int, cpu_mask: int) -> Tuple[bool, str]:
+        """Set process CPU affinity mask."""
         if self._rust_scanner:
             try:
-                return self._rust_scanner.set_priority(pid, priority)
+                if self._rust_scanner.set_affinity(pid, cpu_mask):
+                    return True, "OK"
+            except Exception:
+                pass
+        return self._ctypes_ops().set_affinity(pid, cpu_mask)
+
+    def get_affinity(self, pid: int) -> Tuple[bool, int]:
+        """Get the CPU affinity mask of a process."""
+        return self._ctypes_ops().get_affinity(pid)
+
+    def suspend_process(self, pid: int) -> Tuple[bool, str]:
+        """Suspend every thread of a process."""
+        if self._rust_scanner:
+            try:
+                if self._rust_scanner.suspend(pid):
+                    return True, "OK"
+            except Exception:
+                pass
+        return self._ctypes_ops().suspend_process(pid)
+
+    def resume_process(self, pid: int) -> Tuple[bool, str]:
+        """Resume every thread of a suspended process."""
+        if self._rust_scanner:
+            try:
+                if self._rust_scanner.resume(pid):
+                    return True, "OK"
+            except Exception:
+                pass
+        return self._ctypes_ops().resume_process(pid)
+
+    def terminate(self, pid: int, force: bool = True) -> Tuple[bool, str]:
+        """Terminate a process."""
+        return self._ctypes_ops().terminate(pid, force)
+
+    def kill_process_tree(self, pid: int) -> Tuple[bool, str]:
+        """Terminate a process and all of its children."""
+        return self._ctypes_ops().kill_process_tree(pid)
+
+    def trim_working_set(self, pid: int) -> Tuple[bool, str]:
+        """Empty the working set of a process."""
+        return self._ctypes_ops().trim_working_set(pid)
+
+    def set_io_priority(self, pid: int, priority: int) -> Tuple[bool, str]:
+        """Set IO priority (0=VeryLow, 1=Low, 2=Normal)."""
+        if self._rust_scanner:
+            try:
+                if self._rust_scanner.set_io_priority(pid, priority):
+                    return True, "OK"
+            except Exception:
+                pass
+        return self._ctypes_ops().set_io_priority(pid, priority)
+
+    def get_io_priority(self, pid: int) -> Tuple[bool, int]:
+        """Get IO priority of a process."""
+        return self._ctypes_ops().get_io_priority(pid)
+
+    def set_memory_priority(self, pid: int, memory_priority: int) -> Tuple[bool, str]:
+        """Set memory priority of a process."""
+        return self._ctypes_ops().set_memory_priority(pid, memory_priority)
+
+    def get_memory_priority(self, pid: int) -> Tuple[bool, int]:
+        """Get memory priority of a process."""
+        return self._ctypes_ops().get_memory_priority(pid)
+
+    def set_efficiency_mode(self, pid: int, on: bool) -> Tuple[bool, str]:
+        """Set efficiency mode (EcoQoS)."""
+        if self._rust_scanner:
+            try:
+                if self._rust_scanner.set_efficiency_mode(pid, on):
+                    return True, "OK"
+            except Exception:
+                pass
+        return self._ctypes_ops().set_efficiency_mode(pid, on)
+
+    def limit_memory(self, pid: int, max_mb: int) -> bool:
+        """Limit process memory via job object."""
+        if self._rust_scanner:
+            try:
+                return self._rust_scanner.limit_memory(pid, max_mb)
             except Exception:
                 pass
         return False
-    
-    def set_affinity(self, pid: int, cpu_mask: int) -> bool:
-        """Set process CPU affinity."""
-        if self._rust_scanner:
-            try:
-                return self._rust_scanner.set_affinity(pid, cpu_mask)
-            except Exception:
-                pass
-        return False
-    
+
     def kill(self, pid: int) -> bool:
         """Kill process."""
         if self._rust_scanner:
