@@ -106,6 +106,8 @@ L1: User request: improve ShiniAdminTask using the Argus project as reference (p
 
 L2: Quality sweep (2026-12): first test suite created (tests/). Fixed in rust_core: create_time was divided by 1e9 (uptime ~20k days in UI), thread count and username hardcoded. Fixed in core: scanner management API did not match the UI contract ((bool, msg) tuples, int priority classes) — suspend/resume/terminate/affinity/priority/trim were broken or no-op with the Rust scanner active; adapters now delegate to the ctypes layer. UI shows a dash for unreadable start times.
 
+L3: Performance baseline (2026-12, dev machine, release build): cold start (spawn -> window visible) 969-1092 ms; scanner.scan 124 ms for 455 processes (92 ms Rust scan + ~32 ms history recording, throttled to >=4 s); UI refresh timer 5 s in a QThread (~2.5% duty cycle); idle CPU of the app ~0%. Heaviest import self-times: keyboard 30 ms, PyQt6 ~22 ms. No optimization round justified by these numbers; re-measure with scripts/profile_perf.py after touching scan paths, startup imports or the refresh loop.
+
 **L1** 2026-12-15: Created ODD for full feature expansion. Starting with T1 (Process Details & Handle Search).
 **L2** 2026-12-15: T1 COMPLETE - Process detail dialog with handles, DLLs, threads, security, strings; Handle search dialog; Strings extraction; Double-click to open details; Context menu integration. Core module restructured with proper class hierarchy.
 **L3** 2026-12-15: T2 COMPLETE - CPU affinity dialog with 64-core checklist, hyperthread-aware presets (all/none/physical cores only); Unified priority dialog combining CPU class, I/O priority, Memory priority, Efficiency Mode; Recursive apply to process tree. Context menu integration.
