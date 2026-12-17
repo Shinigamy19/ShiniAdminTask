@@ -96,7 +96,7 @@ Transform ShiniAdminTask into the ultimate Windows task manager, surpassing Argu
 | T9 | S8.1-S8.3 | inline | - | **DONE** |
 | T10 | S9.1-S9.5 | delegated | - | **DONE** |
 | T11 | S10.1-S10.5 | inline | - | **DONE** |
-| T12 | S11.1-S11.4 | delegated | - | **IN PROGRESS** |
+| T12 | S11.1-S11.4 | delegated | e0fc99e, 2b85b03 | **IN PROGRESS** (S11.1 done, S11.2 done, S11.3 done; S11.4 pending) |
 
 ---
 
@@ -121,7 +121,7 @@ L3: Performance baseline (2026-12, dev machine, release build): cold start (spaw
 **L11** 2026-12-16: T10 COMPLETE - Packaging: MSIX manifest, winget/choco/scoop manifests, portable ZIP, delta updates, EV signing script.
 **L12** 2026-12-16: T11 COMPLETE - UX/UI Polish: Mica/Acrylic backdrop, per-monitor DPI v2, Command palette (Ctrl+K), layout persistence, compact mode (16px rows).
 **L12** 2026-12-16: T12 STARTED - Architecture Migration.
-**L13** 2026-12-17: S11.1 effectively complete: the PyO3 core (scanner, history, hardware) is the active data path and its contract is pinned by tests (see L2). S11.3 complete: daemon.py headless collector with contract tests.
+**L13** 2026-12-17: S11.1 effectively complete: the PyO3 core (scanner, history, hardware) is the active data path and its contract is pinned by tests (see L2). S11.3 complete: daemon.py headless collector with contract tests. S11.2 complete: core/plugins.py registry with WSL/Docker/Kubernetes CLI monitors, timeout-protected collection, Plugins tab in the UI; contract tests with fakes. S11.4 (ETW) pending: kernel process/trace providers need an elevated session, so it needs an explicit user decision on scope (elevated daemon vs app-level providers only).
 
 ---
 
