@@ -501,23 +501,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 return QtGui.QIcon(path)
         return QtGui.QIcon()
 
-    def _add_lazy_tab(self, attr, title, builder, margins=(0, 0, 0, 0), spacing=8):
+    def _add_lazy_tab(self, attr, title, builder, margins=(0, 0, 0, 0), spacing=8, scrollable=False):
         """Register a tab whose content is built the first time it is shown.
 
         Building every tab at startup costs hundreds of milliseconds and holds
         widgets (plus their data scans and subprocesses) that may never be used.
+        With ``scrollable`` the content lives inside a QScrollArea so a long
+        page stays reachable on short windows.
         """
         widget = QtWidgets.QWidget()
         setattr(self, attr, widget)
         self.tabs.addTab(widget, title)
-        self._tab_builders[widget] = (builder, margins, spacing)
+        target = widget
+        if scrollable:
+            outer = QtWidgets.QVBoxLayout(widget)
+            outer.setContentsMargins(0, 0, 0, 0)
+            area = QtWidgets.QScrollArea(widget)
+            area.setWidgetResizable(True)
+            area.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            target = QtWidgets.QWidget()
+            area.setWidget(target)
+            outer.addWidget(area)
+        self._tab_builders[widget] = (builder, margins, spacing, target)
 
     def _ensure_tab_built(self, widget):
         entry = self._tab_builders.pop(widget, None)
         if entry is None:
             return
-        builder, margins, spacing = entry
-        layout = QtWidgets.QVBoxLayout(widget)
+        builder, margins, spacing, target = entry
+        layout = QtWidgets.QVBoxLayout(target)
         layout.setContentsMargins(*margins)
         layout.setSpacing(spacing)
         builder(layout)
@@ -616,7 +628,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Settings tab (last, after Plugins)
         self._add_lazy_tab("settings_widget", "Configuracion", self._build_settings_tab,
-                          margins=(10, 10, 10, 10), spacing=10)
+                          margins=(10, 10, 10, 10), spacing=10, scrollable=True)
 
         if self._start_tab:
             self.tabs.setCurrentWidget(getattr(self, self._start_tab))
@@ -2992,12 +3004,10 @@ class MainWindow(QtWidgets.QMainWindow):
         shortcuts = [
             ("Ctrl+1..9", "Cambiar pestana"),
             ("Ctrl+Tab / Ctrl+Shift+Tab", "Pestana siguiente/anterior"),
-            ("Ctrl+F", "Buscar"),
             ("Ctrl (mantener)", "Pausar actualizaciones"),
             ("Enter", "Abrir detalles"),
             ("Alt+E / Delete", "Finalizar tarea"),
             ("Shift+Delete", "Finalizar sin confirmar"),
-            ("Ctrl+Alt+Esc", "Mostrar/ocultar ventana"),
         ]
         for keys, desc in shortcuts:
             row = QtWidgets.QHBoxLayout()
@@ -3005,24 +3015,27 @@ class MainWindow(QtWidgets.QMainWindow):
             row.addWidget(QtWidgets.QLabel(desc))
             row.addStretch()
             g5l.addLayout(row)
-        layout.addWidget(grp5)
 
-        self.sett_compact = QtWidgets.QCheckBox("Modo compacto (16px filas)")
-        self.sett_compact.toggled.connect(self._toggle_compact_mode)
-        gl.addRow("Modo compacto:", self.sett_compact)
-
-        # Keyboard shortcuts (remappable)
-        keys_group = QtWidgets.QGroupBox("Atajos de teclado")
-        keys_layout = QtWidgets.QVBoxLayout(keys_group)
+        # Remappable shortcuts: double click a row or use the button.
+        g5l.addSpacing(8)
+        g5l.addWidget(QtWidgets.QLabel("Personalizables:"))
         self.shortcuts_table = QtWidgets.QTableWidget(0, 2)
         self.shortcuts_table.setHorizontalHeaderLabels(["Accion", "Atajo"])
         self.shortcuts_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.shortcuts_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.shortcuts_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.shortcuts_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        self.shortcuts_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.shortcuts_table.setShowGrid(False)
+        self.shortcuts_table.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.shortcuts_table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = self.shortcuts_table.horizontalHeader()
+        header.setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Fixed)
+        self.shortcuts_table.setColumnWidth(1, 180)
         self.shortcuts_table.verticalHeader().setVisible(False)
-        keys_layout.addWidget(self.shortcuts_table)
+        self.shortcuts_table.verticalHeader().setDefaultSectionSize(26)
+        self.shortcuts_table.cellDoubleClicked.connect(lambda *_: self._edit_shortcut())
+        g5l.addWidget(self.shortcuts_table)
         keys_buttons = QtWidgets.QHBoxLayout()
         edit_btn = QtWidgets.QPushButton("Cambiar atajo")
         edit_btn.clicked.connect(self._edit_shortcut)
@@ -3031,8 +3044,14 @@ class MainWindow(QtWidgets.QMainWindow):
         keys_buttons.addWidget(edit_btn)
         keys_buttons.addWidget(reset_btn)
         keys_buttons.addStretch()
-        keys_layout.addLayout(keys_buttons)
-        layout.addWidget(keys_group)
+        g5l.addLayout(keys_buttons)
+        layout.addWidget(grp5)
+        self._refresh_shortcuts_table()
+
+        self.sett_compact = QtWidgets.QCheckBox("Modo compacto (16px filas)")
+        self.sett_compact.toggled.connect(self._toggle_compact_mode)
+        gl.addRow("Modo compacto:", self.sett_compact)
+
 
         # Creator and donation channels
         about = QtWidgets.QGroupBox("Acerca de / Donaciones")
@@ -4195,8 +4214,17 @@ class MainWindow(QtWidgets.QMainWindow):
             label = QtWidgets.QTableWidgetItem(KEYMAP_LABELS.get(action, action))
             sequence = QtWidgets.QTableWidgetItem(self.keymap.get(action, ''))
             sequence.setData(QtCore.Qt.ItemDataRole.UserRole, action)
+            for item in (label, sequence):
+                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
             table.setItem(row, 0, label)
             table.setItem(row, 1, sequence)
+        # Fit every row: with the scroll bars off, a fixed height keeps the
+        # whole list visible instead of a one-row window into it.
+        table.resizeRowsToContents()
+        height = table.horizontalHeader().height() + 2 * table.frameWidth()
+        for row in range(table.rowCount()):
+            height += table.rowHeight(row)
+        table.setFixedHeight(height)
 
     def _edit_shortcut(self):
         table = getattr(self, 'shortcuts_table', None)
