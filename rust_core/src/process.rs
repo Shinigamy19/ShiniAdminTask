@@ -509,7 +509,10 @@ impl PyProcessScanner {
     }
 
     fn set_io_priority(&self, _pid: u32, _priority: u32) -> PyResult<bool> {
-        Ok(true)
+        // Not implemented in the Rust core: report failure so the Python
+        // wrapper falls back to the Win32 implementation instead of believing
+        // the change was applied.
+        Ok(false)
     }
 
     #[cfg(windows)]

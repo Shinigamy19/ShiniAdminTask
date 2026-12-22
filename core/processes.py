@@ -148,6 +148,45 @@ IO_PRIORITY_NORMAL = 2
 IO_PRIORITY_HIGH = 3
 IO_PRIORITY_CRITICAL = 4
 
+# Job object support (memory limits). Handles are kept alive per PID.
+_JOB_HANDLES = {}
+
+
+class IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_ulonglong),
+        ("WriteOperationCount", ctypes.c_ulonglong),
+        ("OtherOperationCount", ctypes.c_ulonglong),
+        ("ReadTransferCount", ctypes.c_ulonglong),
+        ("WriteTransferCount", ctypes.c_ulonglong),
+        ("OtherTransferCount", ctypes.c_ulonglong),
+    ]
+
+
+class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
 MEMORY_PRIORITY_VERY_LOW = 1
 MEMORY_PRIORITY_LOW = 2
 MEMORY_PRIORITY_MEDIUM = 3
@@ -749,6 +788,40 @@ class ProcessScanner:
             return False, str(e)
 
     @staticmethod
+    def limit_memory(pid: int, max_mb: int) -> Tuple[bool, str]:
+        """Cap a process' committed memory with a job object."""
+        try:
+            if os.name != 'nt':
+                return False, "Los job objects son exclusivos de Windows"
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            job = kernel32.CreateJobObjectW(None, None)
+            if not job:
+                return False, "CreateJobObject fallo"
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = 0x00000100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            info.ProcessMemoryLimit = ctypes.c_size_t(max_mb * 1024 * 1024)
+            if not kernel32.SetInformationJobObject(
+                    job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # ExtendedLimitInformation
+                kernel32.CloseHandle(job)
+                return False, "SetInformationJobObject fallo"
+            PROCESS_SET_QUOTA = 0x0100
+            PROCESS_TERMINATE = 0x0001
+            handle = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid)
+            if not handle:
+                kernel32.CloseHandle(job)
+                return False, "Acceso denegado al proceso"
+            ok = kernel32.AssignProcessToJobObject(job, handle)
+            kernel32.CloseHandle(handle)
+            if not ok:
+                kernel32.CloseHandle(job)
+                return False, "AssignProcessToJobObject fallo (el proceso ya pertenece a otro job)"
+            _JOB_HANDLES[pid] = job  # keep the job alive while the process runs
+            return True, "OK"
+        except Exception as e:
+            return False, str(e)
+
+    @staticmethod
     def find_file_locks(filepath: str) -> List[Tuple[int, str, str, str, str]]:
         try:
             import psutil
@@ -909,6 +982,52 @@ def _get_nvidia_smi():
     except Exception:
         return None
     return None
+
+
+_DISK_NAMES_CACHE = None
+
+
+def get_physical_disk_names() -> Dict[str, str]:
+    """Map psutil per-disk identifiers to human names, cached.
+
+    Windows: Win32_DiskDrive model by index (PhysicalDriveN).
+    Linux: /sys/block/<dev>/device/model for whole block devices.
+    May be slow on first call (WMI); call from a worker thread.
+    """
+    global _DISK_NAMES_CACHE
+    if _DISK_NAMES_CACHE is not None:
+        return _DISK_NAMES_CACHE
+    names: Dict[str, str] = {}
+    if os.name == 'nt':
+        try:
+            import wmi
+            for disk in wmi.WMI().Win32_DiskDrive():
+                index = getattr(disk, 'Index', None)
+                model = (getattr(disk, 'Model', '') or '').strip()
+                if index is not None and model:
+                    names[f'PhysicalDrive{int(index)}'] = model
+        except Exception:
+            pass
+    else:
+        try:
+            for entry in os.listdir('/sys/block'):
+                if entry.startswith(('loop', 'ram', 'zram')):
+                    continue
+                model = ''
+                for candidate in (f'/sys/block/{entry}/device/model',
+                                  f'/sys/block/{entry}/device/name'):
+                    try:
+                        with open(candidate, 'r', encoding='utf-8', errors='replace') as f:
+                            model = f.read().strip()
+                        if model:
+                            break
+                    except OSError:
+                        continue
+                names[entry] = model or entry
+        except Exception:
+            pass
+    _DISK_NAMES_CACHE = names
+    return names
 
 
 def _get_disk_smart():

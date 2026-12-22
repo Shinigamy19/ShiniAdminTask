@@ -497,14 +497,9 @@ class ProcessScanner:
                 pass
         return self._ctypes_ops().set_efficiency_mode(pid, on)
 
-    def limit_memory(self, pid: int, max_mb: int) -> bool:
-        """Limit process memory via job object."""
-        if self._rust_scanner:
-            try:
-                return self._rust_scanner.limit_memory(pid, max_mb)
-            except Exception:
-                pass
-        return False
+    def limit_memory(self, pid: int, max_mb: int) -> Tuple[bool, str]:
+        """Limit process memory via a job object."""
+        return self._ctypes_ops().limit_memory(pid, max_mb)
 
     def kill(self, pid: int) -> bool:
         """Kill process."""
@@ -533,33 +528,6 @@ class ProcessScanner:
                 pass
         return False
     
-    def set_io_priority(self, pid: int, priority: int) -> bool:
-        """Set IO priority."""
-        if self._rust_scanner:
-            try:
-                return self._rust_scanner.set_io_priority(pid, priority)
-            except Exception:
-                pass
-        return False
-    
-    def set_efficiency_mode(self, pid: int, on: bool) -> bool:
-        """Set efficiency mode (EcoQoS)."""
-        if self._rust_scanner:
-            try:
-                return self._rust_scanner.set_efficiency_mode(pid, on)
-            except Exception:
-                pass
-        return False
-    
-    def limit_memory(self, pid: int, max_mb: int) -> bool:
-        """Limit process memory via job object."""
-        if self._rust_scanner:
-            try:
-                return self._rust_scanner.limit_memory(pid, max_mb)
-            except Exception:
-                pass
-        return False
-
     @staticmethod
     def get_history_range(start_ms: int, end_ms: int, limit: int = 1000):
         """Get history entries in time range."""
@@ -614,7 +582,16 @@ class ProcessScanner:
                                 nio.bytes_recv, nio.bytes_sent, now)
                 # Per-disk rates for the individual disk charts
                 try:
-                    for name, d in (psutil.disk_io_counters(perdisk=True) or {}).items():
+                    entries = psutil.disk_io_counters(perdisk=True) or {}
+                    if os.name != 'nt':
+                        # /proc/diskstats also lists partitions, loop and ram
+                        # devices: keep whole block devices only.
+                        entries = {
+                            n: d for n, d in entries.items()
+                            if os.path.isdir(f'/sys/block/{n}')
+                            and not n.startswith(('loop', 'ram', 'zram'))
+                        }
+                    for name, d in entries.items():
                         prev = _LIVE_DISK_IO.get(name)
                         read_bps = write_bps = 0
                         if prev:
@@ -899,15 +876,16 @@ class SystemInfo:
         if HAS_PSUTIL:
             try:
                 vm = psutil.virtual_memory()
-                sm = psutil.swap_memory()
+                # psutil.swap_memory() costs ~800ms on its first call on Windows
+                # and nothing consumes the swap fields: keep them at 0.
                 return {
                     'total': vm.total,
                     'used': vm.total - vm.available,
                     'available': vm.available,
                     'free': vm.free,
-                    'swap_total': sm.total,
-                    'swap_used': sm.used,
-                    'swap_free': sm.free,
+                    'swap_total': 0,
+                    'swap_used': 0,
+                    'swap_free': 0,
                 }
             except Exception:
                 pass

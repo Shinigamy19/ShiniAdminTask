@@ -43,6 +43,8 @@ from core.processes import (
     get_process_detail,
     search_process_strings,
     find_handle_owners,
+    get_physical_disk_names,
+    IDLE_PRIORITY_CLASS,
 )
 
 # Mica/Acrylic backdrop support
@@ -249,6 +251,42 @@ class HandleSearchLoader(QtCore.QObject):
 
 
 # Alert System
+class BgTask(QtCore.QThread):
+    """Run a plain function off the UI thread and deliver its result.
+
+    `done` carries (worker, result) so the receiver can map the result back
+    to the call without relying on QObject.sender().
+    """
+
+    done = QtCore.pyqtSignal(object)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self):
+        com_initialized = False
+        try:
+            import ctypes
+            ctypes.windll.ole32.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
+            com_initialized = True
+        except Exception:
+            pass
+        try:
+            try:
+                result = self._fn()
+            except Exception as exc:  # surfaced to the caller
+                result = exc
+            self.done.emit((self, result))
+        finally:
+            if com_initialized:
+                try:
+                    import ctypes
+                    ctypes.windll.ole32.CoUninitialize()
+                except Exception:
+                    pass
+
+
 class AlertRule:
     def __init__(self, name, metric, condition, threshold, duration_min=5, enabled=True):
         self.name = name
@@ -353,6 +391,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._freeze_idle = False
         self._proc_label_cache = {}
         self._tab_builders = {}
+        self._bg_workers = set()
+        self._bg_callbacks = {}
+        self._disk_names = {}
+        self._disk_names_loaded = False
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self._wait_bg_workers)
         self._label_queue = queue.Queue()
         self._label_pending = set()
         self._label_thread = threading.Thread(target=self._label_worker, daemon=True)
@@ -1055,6 +1098,32 @@ class MainWindow(QtWidgets.QMainWindow):
         idle_rss = sum(p.rss_bytes for p in procs if p.idle)
         self.potential_label.setText(f"Liberable (inactivos): {fmt_bytes(idle_rss)}")
 
+    def _run_bg(self, fn, on_done):
+        """Run fn in a worker thread; call on_done(result) back on the UI thread."""
+        worker = BgTask(fn, self)
+        self._bg_workers.add(worker)
+        self._bg_callbacks[worker] = on_done
+        worker.done.connect(self._on_bg_result)
+        worker.start()
+
+    def _on_bg_result(self, payload):
+        worker, result = payload
+        callback = self._bg_callbacks.pop(worker, None)
+        try:
+            if callback is not None:
+                callback(result)
+        finally:
+            # done is emitted at the end of run(): join before dropping the
+            # last reference (QThread aborts if destroyed while running).
+            worker.wait(200)
+            self._bg_workers.discard(worker)
+            worker.deleteLater()
+
+    def _wait_bg_workers(self):
+        """Join background workers before exit: a running QThread must not be destroyed."""
+        for worker in list(self._bg_workers):
+            worker.wait(3000)
+
     def _on_tab_changed(self, index):
         """Build a lazy tab on first show and refresh its data on every activation."""
         widget = self.tabs.currentWidget()
@@ -1064,6 +1133,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.chart_timer.start(1000)
             self._tick_live_charts()
             self._start_gpu_sampler()
+            if not self._disk_names_loaded:
+                self._disk_names_loaded = True
+                self._run_bg(get_physical_disk_names, self._apply_disk_names)
         else:
             self.chart_timer.stop()
             self._stop_gpu_sampler()
@@ -1121,17 +1193,24 @@ class MainWindow(QtWidgets.QMainWindow):
         """One card per physical disk (read/write series), aggregate fallback."""
         mb = 1024 * 1024
         if disks:
+            # Create at most one new card per tick: five at once relayouts the
+            # whole tab and blocks the UI for ~0.5s.
             for name in sorted(disks):
-                chart = self.disk_charts.get(name)
-                if chart is None:
-                    chart = SparkChart(f"Disco {name}", "MB/s", "#fab387",
+                if name not in self.disk_charts:
+                    model = self._disk_names.get(name, "")
+                    title = f"Disco {name}" + (f" · {model}" if model else "")
+                    chart = SparkChart(title, "MB/s", "#fab387",
                                        primary_label="Lectura",
                                        secondary_color="#f9e2af",
                                        secondary_label="Escritura")
                     self.disk_charts[name] = chart
                     self._add_perf_widget(chart)
-                chart.add_value(disks[name].get("read_bps", 0) / mb,
-                                disks[name].get("write_bps", 0) / mb)
+                    break
+            for name in sorted(disks):
+                chart = self.disk_charts.get(name)
+                if chart is not None:
+                    chart.add_value(disks[name].get("read_bps", 0) / mb,
+                                    disks[name].get("write_bps", 0) / mb)
             return
         if self.chart_disk_total is None:
             self.chart_disk_total = SparkChart("Disco (total)", "MB/s", "#fab387",
@@ -1140,6 +1219,16 @@ class MainWindow(QtWidgets.QMainWindow):
                                                secondary_label="Escritura")
             self._add_perf_widget(self.chart_disk_total)
         self.chart_disk_total.add_value(agg_read / mb, agg_write / mb)
+
+    def _apply_disk_names(self, names):
+        """Update disk card titles once the physical disk models are known."""
+        if isinstance(names, Exception) or not isinstance(names, dict):
+            return
+        self._disk_names = names
+        for key, chart in self.disk_charts.items():
+            model = names.get(key, "")
+            chart.title = f"Disco {key}" + (f" · {model}" if model else "")
+            chart.update()
 
     def _start_gpu_sampler(self):
         if self._gpu_proc is None:
@@ -2183,8 +2272,18 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.hw_tree, 1)
 
     def _refresh_hardware(self):
+        if getattr(self, '_hardware_busy', False):
+            return
+        self._hardware_busy = True
+        self._run_bg(self.scanner.get_hardware, self._fill_hardware)
+
+    def _fill_hardware(self, hw):
+        self._hardware_busy = False
         try:
-            hw = self.scanner.get_hardware()
+            if isinstance(hw, Exception):
+                raise hw
+            hw = hw or {}
+            self.hw_tree.setUpdatesEnabled(False)
             self.hw_tree.clear()
 
             if hw.get("cpus"):
@@ -2256,6 +2355,8 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as e:
             self.hw_tree.clear()
             QtWidgets.QTreeWidgetItem(self.hw_tree, ["Error", str(e)])
+        finally:
+            self.hw_tree.setUpdatesEnabled(True)
 
     def _build_services_tab(self, layout):
         top = QtWidgets.QHBoxLayout()
@@ -2295,41 +2396,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_services()
 
     def _refresh_services(self):
-        try:
-            import psutil
-            # Sorting during insertion reorders rows mid-write and mixes columns
-            self.svc_table.setSortingEnabled(False)
-            self.svc_table.setRowCount(0)
-            try:
-                if not hasattr(psutil, 'win_service_iter'):
-                    self._refresh_services_systemd()
-                    return
-                for svc in psutil.win_service_iter():
-                    try:
-                        info = svc.as_dict()
-                    except Exception:
-                        continue
-                    row = self.svc_table.rowCount()
-                    self.svc_table.insertRow(row)
-                    vals = [
-                        info.get('name', ''),
-                        info.get('display_name', ''),
-                        info.get('status', ''),
-                        info.get('start_type', ''),
-                        str(info.get('pid') or ''),
-                    ]
-                    for c, val in enumerate(vals):
-                        item = QtWidgets.QTableWidgetItem(str(val))
-                        item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
-                        self.svc_table.setItem(row, c, item)
-                        if c == 0:
-                            item.setData(QtCore.Qt.ItemDataRole.UserRole, info.get('name', ''))
-            finally:
-                self.svc_table.setSortingEnabled(True)
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", f"No se pudieron leer servicios: {e}")
+        if getattr(self, '_services_busy', False):
+            return
+        self._services_busy = True
+        self._run_bg(self._collect_services, self._fill_services)
 
-    def _refresh_services_systemd(self):
+    def _collect_services(self):
+        """Gather service rows off the UI thread: [(values, key), ...]."""
+        import psutil
+        if not hasattr(psutil, 'win_service_iter'):
+            return self._collect_services_systemd()
+        rows = []
+        for svc in psutil.win_service_iter():
+            try:
+                info = svc.as_dict()
+            except Exception:
+                continue
+            rows.append(([
+                info.get('name', ''),
+                info.get('display_name', ''),
+                info.get('status', ''),
+                info.get('start_type', ''),
+                str(info.get('pid') or ''),
+            ], info.get('name', '')))
+        return rows
+
+    def _collect_services_systemd(self):
         """Linux: list systemd services in the same table shape as the SCM."""
         import subprocess
         result = subprocess.run(
@@ -2339,12 +2431,9 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if result.returncode != 0 and not result.stdout.strip():
             reason = (result.stderr or "").strip().splitlines()
-            self.svc_table.setRowCount(1)
-            item = QtWidgets.QTableWidgetItem(
-                f"systemd no disponible: {reason[0] if reason else result.returncode}")
-            item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            self.svc_table.setItem(0, 0, item)
-            return
+            return [([f"systemd no disponible: {reason[0] if reason else result.returncode}",
+                      "", "", "", ""], "")]
+
         unit_files = {}
         try:
             files = subprocess.run(
@@ -2358,21 +2447,38 @@ class MainWindow(QtWidgets.QMainWindow):
                     unit_files[parts[0]] = parts[1]
         except Exception:
             pass
+
+        rows = []
         for line in result.stdout.splitlines():
             parts = line.split(None, 4)
             if len(parts) < 4:
                 continue
             unit, _load, active, sub = parts[0], parts[1], parts[2], parts[3]
             desc = parts[4] if len(parts) > 4 else ""
-            row = self.svc_table.rowCount()
-            self.svc_table.insertRow(row)
-            vals = [unit, desc, f"{active} ({sub})", unit_files.get(unit, ""), ""]
-            for c, val in enumerate(vals):
-                item = QtWidgets.QTableWidgetItem(str(val))
-                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
-                self.svc_table.setItem(row, c, item)
-                if c == 0:
-                    item.setData(QtCore.Qt.ItemDataRole.UserRole, unit)
+            rows.append(([unit, desc, f"{active} ({sub})", unit_files.get(unit, ""), ""], unit))
+        return rows
+
+    def _fill_services(self, rows):
+        self._services_busy = False
+        if isinstance(rows, Exception):
+            QtWidgets.QMessageBox.warning(self, "Error", f"No se pudieron leer servicios: {rows}")
+            return
+        self.svc_table.setSortingEnabled(False)
+        self.svc_table.setUpdatesEnabled(False)
+        try:
+            self.svc_table.setRowCount(0)
+            for vals, key in rows:
+                row = self.svc_table.rowCount()
+                self.svc_table.insertRow(row)
+                for c, val in enumerate(vals):
+                    item = QtWidgets.QTableWidgetItem(str(val))
+                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
+                    self.svc_table.setItem(row, c, item)
+                    if c == 0:
+                        item.setData(QtCore.Qt.ItemDataRole.UserRole, key)
+        finally:
+            self.svc_table.setSortingEnabled(True)
+            self.svc_table.setUpdatesEnabled(True)
 
     def _filter_services(self, text):
         text = text.lower()
@@ -3023,252 +3129,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 if getattr(self, "_freeze_idle", False):
                     self.scanner.suspend_process(p.pid)
 
-    def _toggle_tray(self, checked):
-        if checked and not self.tray.isVisible():
-            self.tray.show()
-        elif not checked and self.tray.isVisible():
-            self.tray.hide()
-
-    def _toggle_hotkey(self, checked):
-        if HAS_KEYBOARD:
-            if checked:
-                try:
-                    keyboard.add_hotkey('ctrl+alt+esc', self._toggle_window)
-                except:
-                    pass
-            else:
-                try:
-                    keyboard.remove_hotkey('ctrl+alt+esc')
-                except:
-                    pass
-
-    def _toggle_autostart(self, checked):
-        try:
-            import winreg
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
-            if checked:
-                exe = sys.executable if sys.executable.endswith('.exe') else f'"{sys.executable}" "{sys.argv[0]}"'
-                winreg.SetValueEx(key, "ShiniAdminTask", 0, winreg.REG_SZ, exe)
-            else:
-                try:
-                    winreg.DeleteValue(key, "ShiniAdminTask")
-                except FileNotFoundError:
-                    pass
-            winreg.CloseKey(key)
-        except Exception:
-            pass
-
-    def _toggle_task_manager_reg(self):
-        try:
-            import core.processes as cp
-            registered, _ = cp.is_registered_as_task_manager()
-            if registered:
-                ok, msg = cp.unregister_as_task_manager()
-            else:
-                ok, msg = cp.register_as_task_manager()
-            QtWidgets.QMessageBox.information(self, "Task Manager", msg)
-            self._update_tm_button()
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", str(e))
-
-    def _update_tm_button(self):
-        try:
-            import core.processes as cp
-            registered, val = cp.is_registered_as_task_manager()
-            if registered:
-                self.sett_tm_btn.setText("Desregistrar Task Manager")
-                self.sett_tm_status.setText(f"Registrado: {val}")
-                self.sett_tm_status.setStyleSheet("color: #a6e3a1;")
-            else:
-                self.sett_tm_btn.setText("Registrar como Task Manager (Ctrl+Shift+Esc)")
-                self.sett_tm_status.setText("No registrado (requiere admin)")
-                self.sett_tm_status.setStyleSheet("color: #f38ba8;")
-        except Exception:
-            self.sett_tm_status.setText("Error comprobando")
-
-    def _toggle_mcp(self):
-        try:
-            import core.processes as cp
-            if hasattr(self, '_mcp_running') and self._mcp_running:
-                cp.stop_mcp_server()
-                self._mcp_running = False
-                self.sett_mcp_btn.setText("Iniciar servidor MCP (puerto 9876)")
-                self.sett_mcp_status.setText("Detenido")
-            else:
-                ok, msg = cp.start_mcp_server(self.scanner)
-                if ok:
-                    self._mcp_running = True
-                    self.sett_mcp_btn.setText("Detener servidor MCP")
-                    self.sett_mcp_status.setText(f"Corriendo: {msg}")
-                    self.sett_mcp_status.setStyleSheet("color: #a6e3a1;")
-                else:
-                    QtWidgets.QMessageBox.warning(self, "MCP", msg)
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", str(e))
-
-    def _check_updates(self):
-        try:
-            import core.processes as cp
-            self.sett_update_btn.setEnabled(False)
-            self.sett_update_btn.setText("Buscando...")
-            QtWidgets.QApplication.processEvents()
-
-            result = cp.check_for_updates()
-            if result.get("available"):
-                self.sett_update_status.setText(f"Nueva version: {result['version']}")
-                self.sett_update_status.setStyleSheet("color: #fab387;")
-                reply = QtWidgets.QMessageBox.question(self, "Actualizacion disponible",
-                    f"Version {result['version']} disponible ({fmt_bytes(result['size'])}).\n\n{result['notes'][:500]}\n\nDescargar e instalar?",
-                    QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No)
-                if reply == QtWidgets.QMessageBox.StandardButton.Yes:
-                    ok, msg = cp.download_and_install_update(result['download_url'])
-                    QtWidgets.QMessageBox.information(self, "Actualizacion", msg)
-            else:
-                self.sett_update_status.setText("Version actual: 1.0.0 (ultima)")
-                self.sett_update_status.setStyleSheet("color: #a6e3a1;")
-                QtWidgets.QMessageBox.information(self, "Actualizaciones", "Ya tienes la ultima version.")
-            self.sett_update_btn.setEnabled(True)
-            self.sett_update_btn.setText("Buscar actualizaciones")
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", str(e))
-            self.sett_update_btn.setEnabled(True)
-            self.sett_update_btn.setText("Buscar actualizaciones")
-
-    def _toggle_auto_refresh(self, checked):
-        if checked:
-            self.timer.start(5000)
-        else:
-            self.timer.stop()
-
-    def _toggle_auto_saver(self, checked):
-        self._auto_saver = checked
-
-    def _toggle_freeze_idle(self, checked):
-        self._freeze_idle = checked
-
-    def _apply_auto_saver(self, procs):
-        if not getattr(self, "_auto_saver", False):
-            return
-        for p in procs:
-            if p.idle:
-                self.scanner.set_priority(p.pid, IDLE_PRIORITY_CLASS)
-                self.scanner.set_affinity(p.pid, 1)
-                if getattr(self, "_freeze_idle", False):
-                    self.scanner.suspend_process(p.pid)
-
-    def _toggle_tray(self, checked):
-        if checked and not self.tray.isVisible():
-            self.tray.show()
-        elif not checked and self.tray.isVisible():
-            self.tray.hide()
-
-    def _toggle_hotkey(self, checked):
-        if HAS_KEYBOARD:
-            if checked:
-                try:
-                    keyboard.add_hotkey('ctrl+alt+esc', self._toggle_window)
-                except:
-                    pass
-            else:
-                try:
-                    keyboard.remove_hotkey('ctrl+alt+esc')
-                except:
-                    pass
-
-    def _toggle_autostart(self, checked):
-        try:
-            import winreg
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
-            if checked:
-                exe = sys.executable if sys.executable.endswith('.exe') else f'"{sys.executable}" "{sys.argv[0]}"'
-                winreg.SetValueEx(key, "ShiniAdminTask", 0, winreg.REG_SZ, exe)
-            else:
-                try:
-                    winreg.DeleteValue(key, "ShiniAdminTask")
-                except FileNotFoundError:
-                    pass
-            winreg.CloseKey(key)
-        except Exception:
-            pass
-
-    def _toggle_task_manager_reg(self):
-        try:
-            import core.processes as cp
-            registered, _ = cp.is_registered_as_task_manager()
-            if registered:
-                ok, msg = cp.unregister_as_task_manager()
-            else:
-                ok, msg = cp.register_as_task_manager()
-            QtWidgets.QMessageBox.information(self, "Task Manager", msg)
-            self._update_tm_button()
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", str(e))
-
-    def _update_tm_button(self):
-        try:
-            import core.processes as cp
-            registered, val = cp.is_registered_as_task_manager()
-            if registered:
-                self.sett_tm_btn.setText("Desregistrar Task Manager")
-                self.sett_tm_status.setText(f"Registrado: {val}")
-                self.sett_tm_status.setStyleSheet("color: #a6e3a1;")
-            else:
-                self.sett_tm_btn.setText("Registrar como Task Manager (Ctrl+Shift+Esc)")
-                self.sett_tm_status.setText("No registrado (requiere admin)")
-                self.sett_tm_status.setStyleSheet("color: #f38ba8;")
-        except Exception:
-            self.sett_tm_status.setText("Error comprobando")
-
-    def _toggle_mcp(self):
-        try:
-            import core.processes as cp
-            if hasattr(self, '_mcp_running') and self._mcp_running:
-                cp.stop_mcp_server()
-                self._mcp_running = False
-                self.sett_mcp_btn.setText("Iniciar servidor MCP (puerto 9876)")
-                self.sett_mcp_status.setText("Detenido")
-            else:
-                ok, msg = cp.start_mcp_server(self.scanner)
-                if ok:
-                    self._mcp_running = True
-                    self.sett_mcp_btn.setText("Detener servidor MCP")
-                    self.sett_mcp_status.setText(f"Corriendo: {msg}")
-                    self.sett_mcp_status.setStyleSheet("color: #a6e3a1;")
-                else:
-                    QtWidgets.QMessageBox.warning(self, "MCP", msg)
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", str(e))
-
-    def _check_updates(self):
-        try:
-            import core.processes as cp
-            self.sett_update_btn.setEnabled(False)
-            self.sett_update_btn.setText("Buscando...")
-            QtWidgets.QApplication.processEvents()
-
-            result = cp.check_for_updates()
-            if result.get("available"):
-                self.sett_update_status.setText(f"Nueva version: {result['version']}")
-                self.sett_update_status.setStyleSheet("color: #fab387;")
-                reply = QtWidgets.QMessageBox.question(self, "Actualizacion disponible",
-                    f"Version {result['version']} disponible ({fmt_bytes(result['size'])}).\n\n{result['notes'][:500]}\n\nDescargar e instalar?",
-                    QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No)
-                if reply == QtWidgets.QMessageBox.StandardButton.Yes:
-                    ok, msg = cp.download_and_install_update(result['download_url'])
-                    QtWidgets.QMessageBox.information(self, "Actualizacion", msg)
-            else:
-                self.sett_update_status.setText("Version actual: 1.0.0 (ultima)")
-                self.sett_update_status.setStyleSheet("color: #a6e3a1;")
-                QtWidgets.QMessageBox.information(self, "Actualizaciones", "Ya tienes la ultima version.")
-            self.sett_update_btn.setEnabled(True)
-            self.sett_update_btn.setText("Buscar actualizaciones")
-        except Exception as e:
-            QtWidgets.QMessageBox.warning(self, "Error", str(e))
-            self.sett_update_btn.setEnabled(True)
-            self.sett_update_btn.setText("Buscar actualizaciones")
-
     def _tray_activated(self, reason):
         if reason == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger:
             self.showNormal()
@@ -3287,12 +3147,6 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.showNormal()
             self.activateWindow()
-
-    def _toggle_auto_refresh(self, checked):
-        if checked:
-            self.timer.start(5000)
-        else:
-            self.timer.stop()
 
 
 
@@ -3351,36 +3205,6 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Algunos no se pudieron reanudar", "\n".join(fails[:20]))
         QtCore.QTimer.singleShot(800, self.refresh)
 
-    def trim_selected(self):
-        pids = self._selected_pids()
-        if not pids:
-            QtWidgets.QMessageBox.information(self, "Sin seleccion", "Selecciona al menos un proceso.")
-            return
-        ok = 0
-        fails = []
-        for pid in pids:
-            success, msg = self.scanner.trim_working_set(pid)
-            if success:
-                ok += 1
-            else:
-                fails.append(f"PID {pid}: {msg}")
-        self.status_label.setText(f"Trim: {ok}/{len(pids)}")
-        if fails:
-            QtWidgets.QMessageBox.warning(self, "Algunos no se pudieron optimizar", "\n".join(fails[:20]))
-        QtCore.QTimer.singleShot(800, self.refresh)
-
-    def trim_all_idle(self):
-        idle_pids = [p.pid for p in self._procs if p.idle]
-        if not idle_pids:
-            QtWidgets.QMessageBox.information(self, "Sin inactivos", "No hay procesos inactivos detectados.")
-            return
-        ok = 0
-        for pid in idle_pids:
-            self.scanner.trim_working_set(pid)
-            ok += 1
-        self.status_label.setText(f"Trim inactivos: {ok}")
-        QtCore.QTimer.singleShot(800, self.refresh)
-
     def memlimit_selected(self):
         pids = self._selected_pids()
         if not pids:
@@ -3400,42 +3224,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status_label.setText(f"Memoria limitada: {okc}/{len(pids)}")
         if fails:
             QtWidgets.QMessageBox.warning(self, "Algunos no se pudieron limitar", "\n".join(fails[:20]))
-        QtCore.QTimer.singleShot(800, self.refresh)
-
-    def freeze_selected(self):
-        pids = self._selected_pids()
-        if not pids:
-            QtWidgets.QMessageBox.information(self, "Sin seleccion", "Selecciona al menos un proceso.")
-            return
-        ok = 0
-        fails = []
-        for pid in pids:
-            success, msg = self.scanner.suspend_process(pid)
-            if success:
-                ok += 1
-            else:
-                fails.append(f"PID {pid}: {msg}")
-        self.status_label.setText(f"Congelados: {ok}/{len(pids)}")
-        if fails:
-            QtWidgets.QMessageBox.warning(self, "Algunos no se pudieron congelar", "\n".join(fails[:20]))
-        QtCore.QTimer.singleShot(800, self.refresh)
-
-    def resume_selected(self):
-        pids = self._selected_pids()
-        if not pids:
-            QtWidgets.QMessageBox.information(self, "Sin seleccion", "Selecciona al menos un proceso.")
-            return
-        ok = 0
-        fails = []
-        for pid in pids:
-            success, msg = self.scanner.resume_process(pid)
-            if success:
-                ok += 1
-            else:
-                fails.append(f"PID {pid}: {msg}")
-        self.status_label.setText(f"Reanudados: {ok}/{len(pids)}")
-        if fails:
-            QtWidgets.QMessageBox.warning(self, "Algunos no se pudieron reanudar", "\n".join(fails[:20]))
         QtCore.QTimer.singleShot(800, self.refresh)
 
 
@@ -4059,6 +3847,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _populate_process_tree(self, procs):
         self.tree.setSortingEnabled(False)
+        self.tree.setUpdatesEnabled(False)
         self.tree.clear()
 
         # Build PID map and parent-child relationships
@@ -4067,14 +3856,12 @@ class MainWindow(QtWidgets.QMainWindow):
         roots = []
 
         for p in procs:
-            try:
-                parent = psutil.Process(p.pid)
-                ppid = parent.ppid()
-                if ppid in pid_map:
-                    children[ppid].append(p.pid)
-                else:
-                    roots.append(p.pid)
-            except:
+            # parent_pid already comes from the Rust core: no per-process
+            # psutil.Process() round-trip needed.
+            ppid = p.parent_pid
+            if ppid in pid_map:
+                children[ppid].append(p.pid)
+            else:
                 roots.append(p.pid)
 
         # Build tree recursively
@@ -4084,6 +3871,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.tree.expandAll()
         self.tree.setSortingEnabled(True)
+        self.tree.setUpdatesEnabled(True)
 
     def _add_tree_item(self, parent_item, proc, children, pid_map):
         item = QtWidgets.QTreeWidgetItem(parent_item)
