@@ -9,7 +9,7 @@
     <title>ShiniAdminTask</title>
     <authors>ShiniAdminTask Team</authors>
     <owners>ShiniAdminTask Team</owners>
-    <summary>Advanced Windows Task Manager with AI-powered process management, hardware monitoring, and network analysis</title>
+    <summary>Advanced Windows Task Manager with AI-powered process management, hardware monitoring, and network analysis</summary>
     <description>
       ShiniAdminTask is a modern, feature-rich replacement for Windows Task Manager.
       It provides ultra-fast process scanning, AI-powered process management, hardware
@@ -36,17 +36,16 @@
       - Auto-updater with GitHub releases
       - Portable, no installation required
     </description>
-    <projectUrl>https://github.com/ShiniAdminTask/ShiniAdminTask</projectUrl>
-    <projectSourceUrl>https://github.com/ShiniAdminTask/ShiniAdminTask</projectSourceUrl>
-    <docsUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/wiki</docsUrl>
-    <mailingListUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/discussions</mailingListUrl>
-    <bugTrackerUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/issues</bugTrackerUrl>
-    <packageSourceUrl>https://github.com/ShiniAdminTask/ShiniAdminTask</packageSourceUrl>
-    <licenseUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/blob/main/LICENSE</licenseUrl>
-    <copyright>Copyright (c) 2024 ShiniAdminTask Team</copyright>
-    <license type="expression">AGPL-3.0-or-later</license>
-    <licenseUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/blob/main/LICENSE</licenseUrl>
-    <iconUrl>https://github.com/ShiniAdminTask/ShiniAdminTask/raw/main/assets/logo.png</iconUrl>
+    <projectUrl>https://github.com/Shinigamy19/ShiniAdminTask</projectUrl>
+    <projectSourceUrl>https://github.com/Shinigamy19/ShiniAdminTask</projectSourceUrl>
+    <docsUrl>https://github.com/Shinigamy19/ShiniAdminTask/wiki</docsUrl>
+    <mailingListUrl>https://github.com/Shinigamy19/ShiniAdminTask/discussions</mailingListUrl>
+    <bugTrackerUrl>https://github.com/Shinigamy19/ShiniAdminTask/issues</bugTrackerUrl>
+    <packageSourceUrl>https://github.com/Shinigamy19/ShiniAdminTask</packageSourceUrl>
+    <copyright>Copyright (c) 2026 ShiniAdminTask Team</copyright>
+    <license type="expression">PolyForm-Noncommercial-1.0.0</license>
+    <licenseUrl>https://github.com/Shinigamy19/ShiniAdminTask/blob/main/LICENSE</licenseUrl>
+    <iconUrl>https://github.com/Shinigamy19/ShiniAdminTask/raw/main/assets/logo.png</iconUrl>
     <tags>task-manager process-manager system-monitor hardware-monitoring ai mcp portable</tags>
     <releaseNotes>
       Version 1.0.0 - Initial release
@@ -79,4 +78,3 @@
     <file src="dist\ShiniAdminTask\**" target="tools" />
   </files>
 </package>
-PY

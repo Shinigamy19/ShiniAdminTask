@@ -7,6 +7,7 @@ import sys
 import time
 import csv
 import queue
+import shutil
 import threading
 from datetime import datetime, timedelta
 from collections import defaultdict
@@ -15,6 +16,8 @@ import struct
 from typing import List
 
 from PyQt6 import QtCore, QtGui, QtWidgets
+
+from ui.live_charts import SparkChart
 
 # Use Rust core integration for better performance
 try:
@@ -316,6 +319,15 @@ DEFAULT_ALERT_RULES = [
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    # Tables whose column widths/sort order persist across sessions.
+    _TABLE_LAYOUTS = (
+        ("processes", "table"),
+        ("services", "svc_table"),
+        ("startup", "startup_table"),
+        ("connections", "conn_table"),
+        ("history", "hist_table"),
+    )
+
     def __init__(self, start_tab: str = ""):
         super().__init__()
         # Attribute name of the tab widget to open on start (--tab).
@@ -340,6 +352,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._auto_saver = False
         self._freeze_idle = False
         self._proc_label_cache = {}
+        self._tab_builders = {}
         self._label_queue = queue.Queue()
         self._label_pending = set()
         self._label_thread = threading.Thread(target=self._label_worker, daemon=True)
@@ -356,6 +369,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.hist_timer = QtCore.QTimer(self)
         self.hist_timer.timeout.connect(self._auto_refresh_history)
         self.hist_timer.start(10000)
+
+        # 1s sampling for the Rendimiento charts, only while that tab is open
+        self.chart_timer = QtCore.QTimer(self)
+        self.chart_timer.timeout.connect(self._tick_live_charts)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self._on_tab_changed(self.tabs.currentIndex())
 
         self.watchdog = QtCore.QTimer(self)
         self.watchdog.timeout.connect(self._watchdog_check)
@@ -387,10 +406,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tray_timer.start(2000)
 
         if HAS_KEYBOARD:
-            try:
-                keyboard.add_hotkey('ctrl+alt+esc', self._toggle_window)
-            except Exception:
-                pass
+            # keyboard.init() scans ~19k key names (~80ms): do it after the
+            # window is up instead of blocking startup.
+            QtCore.QTimer.singleShot(0, self._register_hotkey)
+
+    def _register_hotkey(self):
+        if not HAS_KEYBOARD:
+            return
+        try:
+            keyboard.add_hotkey('ctrl+alt+esc', self._toggle_window)
+        except Exception:
+            pass
 
     def _load_icon(self) -> QtGui.QIcon:
         """Load app icon from assets, working in dev and PyInstaller bundles."""
@@ -404,6 +430,28 @@ class MainWindow(QtWidgets.QMainWindow):
             if os.path.exists(path):
                 return QtGui.QIcon(path)
         return QtGui.QIcon()
+
+    def _add_lazy_tab(self, attr, title, builder, margins=(0, 0, 0, 0), spacing=8):
+        """Register a tab whose content is built the first time it is shown.
+
+        Building every tab at startup costs hundreds of milliseconds and holds
+        widgets (plus their data scans and subprocesses) that may never be used.
+        """
+        widget = QtWidgets.QWidget()
+        setattr(self, attr, widget)
+        self.tabs.addTab(widget, title)
+        self._tab_builders[widget] = (builder, margins, spacing)
+
+    def _ensure_tab_built(self, widget):
+        entry = self._tab_builders.pop(widget, None)
+        if entry is None:
+            return
+        builder, margins, spacing = entry
+        layout = QtWidgets.QVBoxLayout(widget)
+        layout.setContentsMargins(*margins)
+        layout.setSpacing(spacing)
+        builder(layout)
+        self._restore_table_layouts()
 
     def _build_ui(self):
         central = QtWidgets.QWidget()
@@ -428,87 +476,67 @@ class MainWindow(QtWidgets.QMainWindow):
         perf_layout = QtWidgets.QGridLayout(self.perf_widget)
         perf_layout.setContentsMargins(8, 8, 8, 8)
         perf_layout.setSpacing(8)
-        from ui.live_charts import SparkChart
+        self._perf_grid = perf_layout
+        self._perf_next_cell = 0
+        self.disk_charts = {}
+        self.chart_disk_total = None
+        self.chart_gpu = None
+        self._gpu_proc = None
+        self._gpu_buffer = ""
+
         self.chart_cpu = SparkChart("CPU", "%", "#89b4fa", max_value=100.0)
         self.chart_ram = SparkChart("RAM", "%", "#a6e3a1", max_value=100.0)
-        self.chart_disk = SparkChart("Disco (lectura + escritura)", "MB/s", "#fab387")
-        self.chart_net = SparkChart("Red (recibido + enviado)", "MB/s", "#cba6f7")
-        perf_layout.addWidget(self.chart_cpu, 0, 0)
-        perf_layout.addWidget(self.chart_ram, 0, 1)
-        perf_layout.addWidget(self.chart_disk, 1, 0)
-        perf_layout.addWidget(self.chart_net, 1, 1)
+        self.chart_net = SparkChart("Red", "MB/s", "#cba6f7",
+                                    primary_label="Recibido", secondary_color="#89dceb",
+                                    secondary_label="Enviado")
+        self._add_perf_widget(self.chart_cpu)
+        self._add_perf_widget(self.chart_ram)
+
+        # GPU card + streaming sampler (one nvidia-smi process in loop mode:
+        # spawning it per sample would cost ~3% CPU; the loop costs ~0.3%).
+        if shutil.which("nvidia-smi"):
+            self.chart_gpu = SparkChart("GPU", "%", "#f38ba8", max_value=100.0,
+                                        primary_label="Uso", secondary_color="#94e2d5",
+                                        secondary_label="VRAM")
+            self._add_perf_widget(self.chart_gpu)
+            self._gpu_proc = QtCore.QProcess(self)
+            self._gpu_proc.setProgram("nvidia-smi")
+            self._gpu_proc.setArguments([
+                "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+                "--loop-ms=2000",
+            ])
+            self._gpu_proc.readyReadStandardOutput.connect(self._read_gpu_output)
+
+        self._add_perf_widget(self.chart_net)
 
         # Services tab
-        self.svc_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.svc_widget, "Servicios")
-        svc_layout = QtWidgets.QVBoxLayout(self.svc_widget)
-        svc_layout.setContentsMargins(0, 0, 0, 0)
-        svc_layout.setSpacing(8)
-        self._build_services_tab(svc_layout)
+        self._add_lazy_tab("svc_widget", "Servicios", self._build_services_tab)
 
         # Startup tab
-        self.startup_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.startup_widget, "Inicio")
-        startup_layout = QtWidgets.QVBoxLayout(self.startup_widget)
-        startup_layout.setContentsMargins(0, 0, 0, 0)
-        startup_layout.setSpacing(8)
-        self._build_startup_tab(startup_layout)
+        self._add_lazy_tab("startup_widget", "Inicio", self._build_startup_tab)
 
         # Connections tab
-        self.conn_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.conn_widget, "Conexiones")
-        conn_layout = QtWidgets.QVBoxLayout(self.conn_widget)
-        conn_layout.setContentsMargins(0, 0, 0, 0)
-        conn_layout.setSpacing(8)
-        self._build_connections_tab(conn_layout)
+        self._add_lazy_tab("conn_widget", "Conexiones", self._build_connections_tab)
 
         # History tab
-        self.hist_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.hist_widget, "Historial")
-        hist_layout = QtWidgets.QVBoxLayout(self.hist_widget)
-        hist_layout.setContentsMargins(0, 0, 0, 0)
-        hist_layout.setSpacing(8)
-        self._build_history_tab(hist_layout)
+        self._add_lazy_tab("hist_widget", "Historial", self._build_history_tab)
 
         # Hardware tab
-        self.hw_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.hw_widget, "Hardware")
-        hw_layout = QtWidgets.QVBoxLayout(self.hw_widget)
-        hw_layout.setContentsMargins(0, 0, 0, 0)
-        hw_layout.setSpacing(8)
-        self._build_hardware_tab(hw_layout)
+        self._add_lazy_tab("hw_widget", "Hardware", self._build_hardware_tab)
 
         # Settings tab
-        self.settings_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.settings_widget, "Configuracion")
-        settings_layout = QtWidgets.QVBoxLayout(self.settings_widget)
-        settings_layout.setContentsMargins(10, 10, 10, 10)
-        settings_layout.setSpacing(10)
-        self._build_settings_tab(settings_layout)
+        self._add_lazy_tab("settings_widget", "Configuracion", self._build_settings_tab,
+                          margins=(10, 10, 10, 10), spacing=10)
 
         # Process Tree tab
-        self.tree_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.tree_widget, "Arbol de Procesos")
-        tree_layout = QtWidgets.QVBoxLayout(self.tree_widget)
-        tree_layout.setContentsMargins(0, 0, 0, 0)
-        tree_layout.setSpacing(8)
-        self._build_process_tree_tab(tree_layout)
+        self._add_lazy_tab("tree_widget", "Arbol de Procesos", self._build_process_tree_tab)
 
         # Alerts tab
-        self.alerts_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.alerts_widget, "Alertas")
-        alerts_layout = QtWidgets.QVBoxLayout(self.alerts_widget)
-        alerts_layout.setContentsMargins(0, 0, 0, 0)
-        alerts_layout.setSpacing(8)
-        self._build_alerts_tab(alerts_layout)
+        self._add_lazy_tab("alerts_widget", "Alertas", self._build_alerts_tab)
 
         # Plugins tab (external workload monitors: WSL/Docker/Kubernetes)
-        self.plugins_widget = QtWidgets.QWidget()
-        self.tabs.addTab(self.plugins_widget, "Plugins")
-        plugins_layout = QtWidgets.QVBoxLayout(self.plugins_widget)
-        plugins_layout.setContentsMargins(0, 0, 0, 0)
-        plugins_layout.setSpacing(8)
-        self._build_plugins_tab(plugins_layout)
+        self._add_lazy_tab("plugins_widget", "Plugins", self._build_plugins_tab)
 
         if self._start_tab:
             self.tabs.setCurrentWidget(getattr(self, self._start_tab))
@@ -564,12 +592,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table.setSortingEnabled(True)
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        # Interactive widths, not ResizeToContents: the latter recomputes every
+        # column width on every cell change, making each 5s scan take seconds.
         for c in range(1, 12):
-            self.table.horizontalHeader().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.table.horizontalHeader().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.Interactive)
+        for c, width in ((1, 60), (2, 90), (3, 60), (4, 70), (5, 50), (6, 80),
+                         (7, 60), (8, 80), (9, 60), (10, 70), (11, 80)):
+            self.table.setColumnWidth(c, width)
         self.table.verticalHeader().setVisible(False)
         self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
         self.table.cellDoubleClicked.connect(self._show_process_detail)
+        self.table.verticalScrollBar().valueChanged.connect(
+            lambda _value: self._update_visible_labels())
         proc_layout.addWidget(self.table, 1)
 
         # Buttons
@@ -687,7 +722,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self._procs = procs or []
             self._populate_table(self._procs)
             self._update_memory(mem or {}, self._procs)
-            self._update_live_charts(mem or {})
             self.status_label.setText(f"{len(self._procs)} procesos")
         except Exception as e:
             import traceback
@@ -700,14 +734,32 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
             self.status_label.setText("Error en escaneo")
         finally:
+            worker = self._worker
             self._worker = None
             self._scan_started = 0.0
+            if worker is not None:
+                # `finished` here is ScanWorker's own signal emitted inside
+                # run(): join the thread before dropping the last reference,
+                # otherwise QThread aborts with "Destroyed while thread is
+                # still running".
+                worker.wait(2000)
 
     def _populate_table(self, procs):
         search = self.search_box.text().lower().strip()
         filtered = [p for p in procs if not search or search in p.name.lower() or search in str(p.pid)]
         pidmap = {p.pid: p for p in filtered}
 
+        # Drop cached priority labels of processes that no longer exist: the
+        # cache can then live long (TTL below) without going stale on PID reuse.
+        if self._proc_label_cache:
+            for pid in [pid for pid in self._proc_label_cache if pid not in pidmap]:
+                self._proc_label_cache.pop(pid, None)
+
+        # Suspend view updates while mutating rows: thousands of setText/
+        # setBackground calls otherwise repaint per cell (observed multi-second
+        # stalls on the first pass that fills priority labels and idle colors).
+        self._populating = True
+        self.table.setUpdatesEnabled(False)
         self.table.setSortingEnabled(False)
         try:
             # 1) Remove rows whose process vanished
@@ -731,6 +783,49 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._insert_row(p)
         finally:
             self.table.setSortingEnabled(True)
+            self._populating = False
+            try:
+                # Rows are sorted now: resolve labels for visible rows only,
+                # still with view updates suspended (setText on a live view
+                # repaints per cell).
+                self._update_visible_labels()
+            finally:
+                self.table.setUpdatesEnabled(True)
+
+    def _visible_row_range(self):
+        first = self.table.rowAt(0)
+        last = self.table.rowAt(self.table.viewport().height() - 1)
+        if first < 0:
+            first = 0
+        if last < 0:
+            last = min(self.table.rowCount() - 1, first + 40)
+        # Safety cap in case the viewport reports a stale/oversized height
+        if last - first > 80:
+            last = first + 80
+        return first, last
+
+    def _update_visible_labels(self):
+        """Fill priority/IO/memory/efficiency columns for on-screen rows only.
+
+        Resolving these labels costs an OpenProcess + several queries per PID;
+        doing it for hundreds of processes produced a multi-second CPU burst.
+        Off-screen rows resolve lazily when scrolled into view.
+        """
+        if getattr(self, '_populating', False):
+            return
+        first, last = self._visible_row_range()
+        for row in range(first, last + 1):
+            name_item = self.table.item(row, 0)
+            if name_item is None:
+                continue
+            pid = name_item.data(QtCore.Qt.ItemDataRole.UserRole)
+            if pid is None:
+                continue
+            labels = self._get_proc_labels(int(pid))
+            for col, text in zip((8, 9, 10, 11), labels):
+                item = self.table.item(row, col)
+                if item is not None and item.text() != text:
+                    item.setText(text)
 
     def _insert_row(self, p):
         row = self.table.rowCount()
@@ -847,23 +942,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 idle_item.setData(QtCore.Qt.ItemDataRole.UserRole, 1 if p.idle else 0)
                 idle_item.setForeground(QtGui.QColor("#f38ba8") if p.idle else QtGui.QColor("#cdd6f4"))
 
-        pri_text, io_text, mp_text, eff_text = self._get_proc_labels(p.pid)
-
-        pri_item = self.table.item(row, 8)
-        if pri_item is not None and pri_item.text() != pri_text:
-            pri_item.setText(pri_text)
-
-        io_item = self.table.item(row, 9)
-        if io_item is not None and io_item.text() != io_text:
-            io_item.setText(io_text)
-
-        mempri_item = self.table.item(row, 10)
-        if mempri_item is not None and mempri_item.text() != mp_text:
-            mempri_item.setText(mp_text)
-
-        eff_item = self.table.item(row, 11)
-        if eff_item is not None and eff_item.text() != eff_text:
-            eff_item.setText(eff_text)
+        # Priority labels (columns 8-11) are filled by _update_visible_labels:
+        # resolving them for every process cost a multi-second CPU burst. 
 
         if p.rss_bytes >= 500 * 1024 * 1024:
             bg = QtGui.QColor("#3b1d2a")
@@ -897,7 +977,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """
         now = time.time()
         cached = self._proc_label_cache.get(pid)
-        if cached is not None and now - cached[0] < 300.0:
+        if cached is not None and now - cached[0] < 1800.0:
             return cached[1]
         if pid not in self._label_pending:
             self._label_pending.add(pid)
@@ -965,21 +1045,95 @@ class MainWindow(QtWidgets.QMainWindow):
         idle_rss = sum(p.rss_bytes for p in procs if p.idle)
         self.potential_label.setText(f"Liberable (inactivos): {fmt_bytes(idle_rss)}")
 
-    def _update_live_charts(self, mem):
+    def _on_tab_changed(self, index):
+        """Build a lazy tab on first show; run the 1s chart sampler only on Rendimiento."""
+        widget = self.tabs.currentWidget()
+        self._ensure_tab_built(widget)
+        if widget is self.perf_widget:
+            if not self.chart_timer.isActive():
+                self.chart_timer.start(1000)
+            self._tick_live_charts()
+            self._start_gpu_sampler()
+        else:
+            self.chart_timer.stop()
+            self._stop_gpu_sampler()
+
+    def _add_perf_widget(self, widget):
+        row, col = divmod(self._perf_next_cell, 3)
+        self._perf_grid.addWidget(widget, row, col)
+        self._perf_next_cell += 1
+
+    def _tick_live_charts(self):
         if not hasattr(self, 'chart_cpu'):
             return
-        self.chart_cpu.add_value(mem.get('cpu_pct', 0.0))
-        self.chart_ram.add_value(mem.get('percent', 0.0))
-        rates = {}
         try:
-            if hasattr(self.scanner, 'last_rates'):
-                rates = self.scanner.last_rates()
+            s = self.scanner.live_sample()
         except Exception:
-            rates = {}
-        disk = (rates.get('disk_read_bps', 0) + rates.get('disk_write_bps', 0)) / 1024 / 1024
-        net = (rates.get('net_recv_bps', 0) + rates.get('net_sent_bps', 0)) / 1024 / 1024
-        self.chart_disk.add_value(disk)
-        self.chart_net.add_value(net)
+            return
+        mb = 1024 * 1024
+        self.chart_cpu.add_value(s.get('cpu_pct', 0.0))
+        self.chart_ram.add_value(s.get('ram_pct', 0.0))
+        self.chart_net.add_value(s.get('net_recv_bps', 0) / mb,
+                                 s.get('net_sent_bps', 0) / mb)
+        self._update_disk_charts(s.get('disks') or {},
+                                 s.get('disk_read_bps', 0),
+                                 s.get('disk_write_bps', 0))
+
+    def _update_disk_charts(self, disks, agg_read, agg_write):
+        """One card per physical disk (read/write series), aggregate fallback."""
+        mb = 1024 * 1024
+        if disks:
+            for name in sorted(disks):
+                chart = self.disk_charts.get(name)
+                if chart is None:
+                    chart = SparkChart(f"Disco {name}", "MB/s", "#fab387",
+                                       primary_label="Lectura",
+                                       secondary_color="#f9e2af",
+                                       secondary_label="Escritura")
+                    self.disk_charts[name] = chart
+                    self._add_perf_widget(chart)
+                chart.add_value(disks[name].get("read_bps", 0) / mb,
+                                disks[name].get("write_bps", 0) / mb)
+            return
+        if self.chart_disk_total is None:
+            self.chart_disk_total = SparkChart("Disco (total)", "MB/s", "#fab387",
+                                               primary_label="Lectura",
+                                               secondary_color="#f9e2af",
+                                               secondary_label="Escritura")
+            self._add_perf_widget(self.chart_disk_total)
+        self.chart_disk_total.add_value(agg_read / mb, agg_write / mb)
+
+    def _start_gpu_sampler(self):
+        if self._gpu_proc is None:
+            return
+        if self._gpu_proc.state() != QtCore.QProcess.ProcessState.NotRunning:
+            return
+        self._gpu_buffer = ""
+        self._gpu_proc.start()
+
+    def _stop_gpu_sampler(self):
+        if self._gpu_proc is not None and self._gpu_proc.state() != QtCore.QProcess.ProcessState.NotRunning:
+            self._gpu_proc.kill()
+            self._gpu_proc.waitForFinished(500)
+
+    def _read_gpu_output(self):
+        if self.chart_gpu is None or self._gpu_proc is None:
+            return
+        text = self._gpu_proc.readAllStandardOutput().data().decode("utf-8", "replace")
+        self._gpu_buffer += text
+        while "\n" in self._gpu_buffer:
+            line, self._gpu_buffer = self._gpu_buffer.split("\n", 1)
+            parts = [part.strip() for part in line.split(",")]
+            if len(parts) < 4:
+                continue
+            try:
+                util, used, total, temp = (float(v) for v in parts[:4])
+            except ValueError:
+                continue
+            vram = (used / total * 100.0) if total else 0.0
+            self.chart_gpu.add_value(util, vram)
+            self.chart_gpu.setToolTip(
+                f"GPU {util:.0f}% - VRAM {used:.0f}/{total:.0f} MB - {temp:.0f} C")
 
     def _selected_pids(self) -> List[int]:
         pids = []
@@ -2106,30 +2260,84 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh_services(self):
         try:
             import psutil
+            # Sorting during insertion reorders rows mid-write and mixes columns
+            self.svc_table.setSortingEnabled(False)
             self.svc_table.setRowCount(0)
-            for svc in psutil.win_service_iter():
-                try:
-                    info = svc.as_dict()
-                except Exception:
-                    continue
-                row = self.svc_table.rowCount()
-                self.svc_table.insertRow(row)
-                vals = [
-                    info.get('name', ''),
-                    info.get('display_name', ''),
-                    info.get('status', ''),
-                    info.get('start_type', ''),
-                    str(info.get('pid') or ''),
-                ]
-                for c, val in enumerate(vals):
-                    item = QtWidgets.QTableWidgetItem(str(val))
-                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-                    self.svc_table.setItem(row, c, item)
-                    if c == 0:
-                        item.setData(QtCore.Qt.ItemDataRole.UserRole, info.get('name', ''))
-            self.svc_table.resizeColumnsToContents()
+            try:
+                if not hasattr(psutil, 'win_service_iter'):
+                    self._refresh_services_systemd()
+                    return
+                for svc in psutil.win_service_iter():
+                    try:
+                        info = svc.as_dict()
+                    except Exception:
+                        continue
+                    row = self.svc_table.rowCount()
+                    self.svc_table.insertRow(row)
+                    vals = [
+                        info.get('name', ''),
+                        info.get('display_name', ''),
+                        info.get('status', ''),
+                        info.get('start_type', ''),
+                        str(info.get('pid') or ''),
+                    ]
+                    for c, val in enumerate(vals):
+                        item = QtWidgets.QTableWidgetItem(str(val))
+                        item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                        self.svc_table.setItem(row, c, item)
+                        if c == 0:
+                            item.setData(QtCore.Qt.ItemDataRole.UserRole, info.get('name', ''))
+                self.svc_table.resizeColumnsToContents()
+            finally:
+                self.svc_table.setSortingEnabled(True)
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Error", f"No se pudieron leer servicios: {e}")
+
+    def _refresh_services_systemd(self):
+        """Linux: list systemd services in the same table shape as the SCM."""
+        import subprocess
+        result = subprocess.run(
+            ["systemctl", "list-units", "--type=service", "--all",
+             "--no-legend", "--plain", "--no-pager"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if result.returncode != 0 and not result.stdout.strip():
+            reason = (result.stderr or "").strip().splitlines()
+            self.svc_table.setRowCount(1)
+            item = QtWidgets.QTableWidgetItem(
+                f"systemd no disponible: {reason[0] if reason else result.returncode}")
+            item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            self.svc_table.setItem(0, 0, item)
+            return
+        unit_files = {}
+        try:
+            files = subprocess.run(
+                ["systemctl", "list-unit-files", "--type=service",
+                 "--no-legend", "--no-pager"],
+                capture_output=True, text=True, timeout=15,
+            )
+            for line in files.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 2:
+                    unit_files[parts[0]] = parts[1]
+        except Exception:
+            pass
+        for line in result.stdout.splitlines():
+            parts = line.split(None, 4)
+            if len(parts) < 4:
+                continue
+            unit, _load, active, sub = parts[0], parts[1], parts[2], parts[3]
+            desc = parts[4] if len(parts) > 4 else ""
+            row = self.svc_table.rowCount()
+            self.svc_table.insertRow(row)
+            vals = [unit, desc, f"{active} ({sub})", unit_files.get(unit, ""), ""]
+            for c, val in enumerate(vals):
+                item = QtWidgets.QTableWidgetItem(str(val))
+                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                self.svc_table.setItem(row, c, item)
+                if c == 0:
+                    item.setData(QtCore.Qt.ItemDataRole.UserRole, unit)
+        self.svc_table.resizeColumnsToContents()
 
     def _filter_services(self, text):
         text = text.lower()
@@ -2147,6 +2355,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if not selected:
             return
         try:
+            import psutil
+            if not hasattr(psutil, 'win_service_iter'):
+                self._service_action_systemd(action, selected)
+                return
             import win32service
             scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_ALL_ACCESS)
             for idx in selected:
@@ -2167,6 +2379,31 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_services()
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Error", f"Accion fallida: {e}")
+
+    def _service_action_systemd(self, action, selected):
+        """Linux: systemctl start/stop/restart for the selected units."""
+        import subprocess
+        verb = {"start": "start", "stop": "stop", "restart": "restart"}.get(action)
+        if verb is None:
+            return
+        errors = []
+        for idx in selected:
+            name = self.svc_table.item(idx.row(), 0).data(QtCore.Qt.ItemDataRole.UserRole)
+            if not name:
+                continue
+            result = subprocess.run(
+                ["systemctl", verb, name],
+                capture_output=True, text=True, timeout=30,
+            )
+            if result.returncode != 0:
+                msg = (result.stderr or result.stdout or "").strip().splitlines()
+                errors.append(f"{name}: {msg[0] if msg else result.returncode}")
+        self._refresh_services()
+        if errors:
+            QtWidgets.QMessageBox.warning(
+                self, "Error",
+                "Algunas acciones fallaron (¿permisos de administrador?):\n" + "\n".join(errors[:6]),
+            )
 
     def _build_startup_tab(self, layout):
         top = QtWidgets.QHBoxLayout()
@@ -2208,41 +2445,157 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _refresh_startup(self):
         try:
-            import winreg
+            self.startup_table.setSortingEnabled(False)
             self.startup_table.setRowCount(0)
-            # HKCU Run
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run") as key:
-                i = 0
-                while True:
-                    try:
-                        name, value, _ = winreg.EnumValue(key, i)
-                        row = self.startup_table.rowCount()
-                        self.startup_table.insertRow(row)
-                        for c, val in enumerate([name, value, "HKCU\\Run", "Habilitado", "Registro"]):
-                            item = QtWidgets.QTableWidgetItem(str(val))
-                            item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-                            self.startup_table.setItem(row, c, item)
-                        i += 1
-                    except OSError:
-                        break
-            # HKLM Run
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run") as key:
-                i = 0
-                while True:
-                    try:
-                        name, value, _ = winreg.EnumValue(key, i)
-                        row = self.startup_table.rowCount()
-                        self.startup_table.insertRow(row)
-                        for c, val in enumerate([name, value, "HKLM\\Run", "Habilitado", "Registro"]):
-                            item = QtWidgets.QTableWidgetItem(str(val))
-                            item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-                            self.startup_table.setItem(row, c, item)
-                        i += 1
-                    except OSError:
-                        break
-            self.startup_table.resizeColumnsToContents()
+            try:
+                if sys.platform != "win32":
+                    self._refresh_startup_autostart()
+                    return
+                import winreg
+                # HKCU Run
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run") as key:
+                    i = 0
+                    while True:
+                        try:
+                            name, value, _ = winreg.EnumValue(key, i)
+                            row = self.startup_table.rowCount()
+                            self.startup_table.insertRow(row)
+                            for c, val in enumerate([name, value, "HKCU\\Run", "Habilitado", "Registro"]):
+                                item = QtWidgets.QTableWidgetItem(str(val))
+                                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                                self.startup_table.setItem(row, c, item)
+                            i += 1
+                        except OSError:
+                            break
+                # HKLM Run
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run") as key:
+                    i = 0
+                    while True:
+                        try:
+                            name, value, _ = winreg.EnumValue(key, i)
+                            row = self.startup_table.rowCount()
+                            self.startup_table.insertRow(row)
+                            for c, val in enumerate([name, value, "HKLM\\Run", "Habilitado", "Registro"]):
+                                item = QtWidgets.QTableWidgetItem(str(val))
+                                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                                self.startup_table.setItem(row, c, item)
+                            i += 1
+                        except OSError:
+                            break
+                self.startup_table.resizeColumnsToContents()
+            finally:
+                self.startup_table.setSortingEnabled(True)
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Error", f"No se pudo leer inicio: {e}")
+
+    # ---- Linux autostart (~/.config/autostart and /etc/xdg/autostart) ----
+
+    @staticmethod
+    def _parse_desktop_entry(path):
+        data = {}
+        section = None
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                text = line.strip()
+                if text.startswith("["):
+                    section = text
+                    continue
+                if section != "[Desktop Entry]" or text.startswith("#") or "=" not in text:
+                    continue
+                key, value = text.split("=", 1)
+                data[key.strip()] = value.strip()
+        return data
+
+    @staticmethod
+    def _set_desktop_entry_keys(path, updates):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            lines = ["[Desktop Entry]"]
+        out, seen, section = [], set(), None
+        for line in lines:
+            text = line.strip()
+            if text.startswith("["):
+                if section == "[Desktop Entry]":
+                    for key, value in updates.items():
+                        if key not in seen:
+                            out.append(f"{key}={value}")
+                section = text
+                out.append(line)
+                continue
+            if section == "[Desktop Entry]" and "=" in text and not text.startswith("#"):
+                key = text.split("=", 1)[0].strip()
+                if key in updates:
+                    out.append(f"{key}={updates[key]}")
+                    seen.add(key)
+                    continue
+            out.append(line)
+        if section == "[Desktop Entry]":
+            for key, value in updates.items():
+                if key not in seen:
+                    out.append(f"{key}={value}")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+
+    def _autostart_dirs(self):
+        import pathlib
+        return [
+            (pathlib.Path.home() / ".config" / "autostart", "Usuario"),
+            (pathlib.Path("/etc/xdg/autostart"), "Sistema"),
+        ]
+
+    def _refresh_startup_autostart(self):
+        for directory, kind in self._autostart_dirs():
+            if not directory.is_dir():
+                continue
+            for entry in sorted(directory.glob("*.desktop")):
+                data = self._parse_desktop_entry(entry)
+                hidden = data.get("Hidden", "false").lower() == "true"
+                enabled = data.get("X-GNOME-Autostart-enabled", "true").lower() != "false"
+                state = "Habilitado" if (enabled and not hidden) else "Deshabilitado"
+                row = self.startup_table.rowCount()
+                self.startup_table.insertRow(row)
+                vals = [data.get("Name", entry.stem), data.get("Exec", ""),
+                        str(entry), state, kind]
+                for c, val in enumerate(vals):
+                    item = QtWidgets.QTableWidgetItem(str(val))
+                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                    self.startup_table.setItem(row, c, item)
+        self.startup_table.resizeColumnsToContents()
+
+    def _startup_action_autostart(self, action, selected):
+        import pathlib
+        errors = []
+        user_dir = pathlib.Path.home() / ".config" / "autostart"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        for idx in selected:
+            location = pathlib.Path(self.startup_table.item(idx.row(), 2).text())
+            target = location
+            if location.parent != user_dir:
+                # System entry: operate on a user override, never the system file
+                target = user_dir / location.name
+                if action != "delete" and not target.exists():
+                    try:
+                        target.write_text(location.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+                    except OSError as e:
+                        errors.append(f"{location.name}: {e}")
+                        continue
+            if action == "delete":
+                if location.parent != user_dir:
+                    errors.append(f"{location.name}: entrada del sistema, no se elimina")
+                    continue
+                try:
+                    target.unlink()
+                except OSError as e:
+                    errors.append(f"{location.name}: {e}")
+            elif action == "disable":
+                self._set_desktop_entry_keys(target, {"Hidden": "true"})
+            elif action == "enable":
+                self._set_desktop_entry_keys(target, {"Hidden": "false", "X-GNOME-Autostart-enabled": "true"})
+        self._refresh_startup()
+        if errors:
+            QtWidgets.QMessageBox.warning(self, "Error", "\n".join(errors[:6]))
 
     def _filter_startup(self, text):
         text = text.lower()
@@ -2260,6 +2613,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not selected:
             return
         try:
+            if sys.platform != "win32":
+                self._startup_action_autostart(action, selected)
+                return
             import winreg
             for idx in selected:
                 name = self.startup_table.item(idx.row(), 0).text()
@@ -3614,6 +3970,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._plugin_loader.start()
 
     def _on_plugin_rows(self, name: str, rows: list):
+        loader = getattr(self, "_plugin_loader", None)
+        if loader is not None:
+            # Same QThread lifetime rule as ScanWorker: join before the
+            # reference is replaced by the next loader.
+            loader.wait(2000)
         self._plugins_rows[name] = [
             (name, "—", "Disponible", "")
         ] + [
@@ -4037,28 +4398,42 @@ class MainWindow(QtWidgets.QMainWindow):
             settings = QtCore.QSettings("ShiniAdminTask", "ShiniAdminTask")
             settings.setValue("geometry", self.saveGeometry())
             settings.setValue("windowState", self.saveState())
-            
-            # Save table column widths
-            for tab_name, table in [
-                ("processes", self.table),
-                ("services", self.svc_table),
-                ("startup", self.startup_table),
-                ("connections", self.conn_table),
-                ("history", self.hist_table),
-                ("services", self.svc_table),
-            ]:
-                if table:
+
+            # Save table column widths (lazy tabs may not be built yet)
+            for tab_name, attr in self._TABLE_LAYOUTS:
+                table = getattr(self, attr, None)
+                if table is not None:
                     widths = [table.columnWidth(i) for i in range(table.columnCount())]
                     settings.setValue(f"{tab_name}_column_widths", widths)
                     settings.setValue(f"{tab_name}_sort_column", table.horizontalHeader().sortIndicatorSection())
                     settings.setValue(f"{tab_name}_sort_order", int(table.horizontalHeader().sortIndicatorOrder()))
-            
+
             # Save splitter sizes
             for name, splitter in [
                 ("hist_splitter", self.findChild(QtWidgets.QSplitter, "hist_splitter")),
             ]:
                 if splitter:
                     settings.setValue(f"{name}_sizes", splitter.sizes())
+        except Exception:
+            pass
+
+    def _restore_table_layouts(self):
+        """Apply saved column widths/sort to whichever tables are built now."""
+        try:
+            settings = QtCore.QSettings("ShiniAdminTask", "ShiniAdminTask")
+            for tab_name, attr in self._TABLE_LAYOUTS:
+                table = getattr(self, attr, None)
+                if table is None:
+                    continue
+                widths = settings.value(f"{tab_name}_column_widths")
+                if widths:
+                    for i, w in enumerate(widths):
+                        if i < table.columnCount():
+                            table.setColumnWidth(int(i), int(w))
+                sort_col = settings.value(f"{tab_name}_sort_column")
+                sort_order = settings.value(f"{tab_name}_sort_order")
+                if sort_col is not None and sort_order is not None:
+                    table.sortByColumn(int(sort_col), QtCore.Qt.SortOrder(int(sort_order)))
         except Exception:
             pass
 
@@ -4070,26 +4445,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.restoreGeometry(settings.value("geometry"))
             if settings.contains("windowState"):
                 self.restoreState(settings.value("windowState"))
-            
-            # Restore table column widths
-            for tab_name, table in [
-                ("processes", self.table),
-                ("services", self.svc_table),
-                ("startup", self.startup_table),
-                ("connections", self.conn_table),
-                ("history", self.hist_table),
-            ]:
-                if table:
-                    widths = settings.value(f"{tab_name}_column_widths")
-                    if widths:
-                        for i, w in enumerate(widths):
-                            if i < table.columnCount():
-                                table.setColumnWidth(i, w)
-                    sort_col = settings.value(f"{tab_name}_sort_column")
-                    sort_order = settings.value(f"{tab_name}_sort_order")
-                    if sort_col is not None and sort_order is not None:
-                        table.sortByColumn(int(sort_col), QtCore.Qt.SortOrder(int(sort_order)))
-            
+
+            self._restore_table_layouts()
+
             # Restore splitter sizes
             for name, splitter in [
                 ("hist_splitter", self.findChild(QtWidgets.QSplitter, "hist_splitter")),
@@ -4125,6 +4483,24 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_layout()
 
 
+
+    def hideEvent(self, event):
+        # Hidden to tray: stop the 1s chart sampler and the nvidia-smi stream.
+        try:
+            self.chart_timer.stop()
+            self._stop_gpu_sampler()
+        except Exception:
+            pass
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            if self.tabs.currentWidget() is self.perf_widget:
+                self.chart_timer.start(1000)
+                self._start_gpu_sampler()
+        except Exception:
+            pass
 
     def closeEvent(self, event):
         self._save_layout()

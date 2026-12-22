@@ -66,6 +66,22 @@ def main():
     )
     args = parser.parse_args()
     try:
+        # Native crashes (access violations, aborts) leave no Python traceback:
+        # dump them to the same log so a silent exit always leaves evidence.
+        try:
+            import faulthandler
+            _crash_log = open(LOG_PATH, "a", encoding="utf-8")
+            faulthandler.enable(file=_crash_log)
+        except Exception:
+            pass
+        # Give the process its own taskbar identity so Windows uses the
+        # window/EXE icon instead of grouping it under the host interpreter.
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                    "ShiniAdminTask.App")
+            except Exception:
+                pass
         app = QtWidgets.QApplication(sys.argv)
         app.setApplicationName("ShiniAdminTask")
         app.setStyle("Fusion")
@@ -82,4 +98,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-PY

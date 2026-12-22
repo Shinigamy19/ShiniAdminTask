@@ -136,4 +136,3 @@ if __name__ == "__main__":
     manifest = create_update_manifest(args.old_version, args.new_version, old_exe, new_exe, Path(args.output))
     print(f"Update manifest created: {manifest}")
 
-PY

@@ -58,7 +58,10 @@ _SYSTEM_INFO = None
 _HIST_MANAGER = None
 _HW_TRACKER = None
 _LAST_HIST_TS = 0.0
+_LAST_PROC_HIST_TS = 0.0
 _LAST_IO = None  # (disk_read, disk_write, net_recv, net_sent, t)
+_LIVE_IO = None  # same shape, for the ~1s live chart sampling
+_LIVE_DISK_IO = {}  # disk name -> (read_bytes, write_bytes, t)
 _LAST_CLEANUP = 0.0
 _HIST_LOCK = threading.Lock()
 _CPU_LOCK = threading.Lock()
@@ -170,7 +173,7 @@ class ProcessScanner:
 
     def _record_history(self, procs: List[ProcessInfo]) -> None:
         """Persist one snapshot into the history DB (throttled) so charts/heatmap/alerts have data."""
-        global _LAST_HIST_TS, _LAST_IO, _LAST_CLEANUP
+        global _LAST_HIST_TS, _LAST_PROC_HIST_TS, _LAST_IO, _LAST_CLEANUP
         now = time.time()
         with _HIST_LOCK:
             if now - _LAST_HIST_TS < 4.0:
@@ -249,11 +252,15 @@ class ProcessScanner:
             "cpu_power": cpu_power,
         })
 
-        top = sorted(procs, key=lambda p: p.cpu_percent + (p.memory_rss / 1024 / 1024) * 0.1, reverse=True)[:50]
-        hist.record_process_snapshot([
-            {"ts": ts, "pid": p.pid, "name": p.name[:120], "cpu_pct": p.cpu_percent, "mem_mb": p.memory_rss // (1024 * 1024)}
-            for p in top
-        ])
+        # Per-process history is chart/detail material: 15s samples are plenty
+        # and cut the SQLite write cost of every scan.
+        if now - _LAST_PROC_HIST_TS >= 15.0:
+            _LAST_PROC_HIST_TS = now
+            top = sorted(procs, key=lambda p: p.cpu_percent + (p.memory_rss / 1024 / 1024) * 0.1, reverse=True)[:50]
+            hist.record_process_snapshot([
+                {"ts": ts, "pid": p.pid, "name": p.name[:120], "cpu_pct": p.cpu_percent, "mem_mb": p.memory_rss // (1024 * 1024)}
+                for p in top
+            ])
 
         # Daily retention cleanup
         if now - _LAST_CLEANUP > 86400:
@@ -567,6 +574,63 @@ class ProcessScanner:
         return dict(_LAST_RATES)
 
     @staticmethod
+    def live_sample() -> dict:
+        """Cheap sample for the live charts (CPU/RAM + disk/network deltas).
+
+        Diffs cumulative counters against the previous call; never scans
+        processes, writes history, or samples WMI hardware.
+        """
+        global _LIVE_IO
+        out = {
+            "cpu_pct": 0.0, "ram_pct": 0.0, "ram_used": 0, "ram_total": 0,
+            "disk_read_bps": 0, "disk_write_bps": 0,
+            "net_recv_bps": 0, "net_sent_bps": 0, "disks": {},
+        }
+        try:
+            info = get_system_info()
+            out["cpu_pct"] = float(info.get_cpu_usage() or 0.0)
+            mem = info.get_memory_summary()
+            total = mem.get("total", 0)
+            used = mem.get("used", 0)
+            out["ram_used"] = used
+            out["ram_total"] = total
+            out["ram_pct"] = (used / total * 100.0) if total else 0.0
+        except Exception:
+            pass
+        if HAS_PSUTIL:
+            try:
+                now = time.time()
+                dio = psutil.disk_io_counters()
+                nio = psutil.net_io_counters()
+                if _LIVE_IO and dio and nio:
+                    dt = now - _LIVE_IO[4]
+                    if dt > 0:
+                        out["disk_read_bps"] = int(max(0, dio.read_bytes - _LIVE_IO[0]) / dt)
+                        out["disk_write_bps"] = int(max(0, dio.write_bytes - _LIVE_IO[1]) / dt)
+                        out["net_recv_bps"] = int(max(0, nio.bytes_recv - _LIVE_IO[2]) / dt)
+                        out["net_sent_bps"] = int(max(0, nio.bytes_sent - _LIVE_IO[3]) / dt)
+                if dio and nio:
+                    _LIVE_IO = (dio.read_bytes, dio.write_bytes,
+                                nio.bytes_recv, nio.bytes_sent, now)
+                # Per-disk rates for the individual disk charts
+                try:
+                    for name, d in (psutil.disk_io_counters(perdisk=True) or {}).items():
+                        prev = _LIVE_DISK_IO.get(name)
+                        read_bps = write_bps = 0
+                        if prev:
+                            dt = now - prev[2]
+                            if dt > 0:
+                                read_bps = int(max(0, d.read_bytes - prev[0]) / dt)
+                                write_bps = int(max(0, d.write_bytes - prev[1]) / dt)
+                        _LIVE_DISK_IO[name] = (d.read_bytes, d.write_bytes, now)
+                        out["disks"][name] = {"read_bps": read_bps, "write_bps": write_bps}
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        return out
+
+    @staticmethod
     def memory_summary():
         """Get memory summary for alerts and tray."""
         try:
@@ -788,10 +852,21 @@ class SystemInfo:
     """System information using Rust core."""
     
     def __init__(self):
-        if HAS_RUST_CORE:
-            self._rust_system = shini_core.PySystem()
-        else:
-            self._rust_system = None
+        # PySystem is created on first use: constructing it costs ~0.4s even
+        # for CPU+memory only, and psutil already serves the common paths.
+        self._rust_system_obj = None
+        self._rust_system_tried = False
+
+    @property
+    def _rust_system(self):
+        if not self._rust_system_tried:
+            self._rust_system_tried = True
+            if HAS_RUST_CORE:
+                try:
+                    self._rust_system_obj = shini_core.PySystem()
+                except Exception:
+                    self._rust_system_obj = None
+        return self._rust_system_obj
     
     def get_info(self) -> dict:
         """Get system information."""

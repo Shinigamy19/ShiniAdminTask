@@ -30,4 +30,3 @@ if "%1"=="build" (
 )
 
 pause
-PY

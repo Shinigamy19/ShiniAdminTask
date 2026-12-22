@@ -18,8 +18,8 @@ def create_portable_zip():
     output_dir = project_root / "dist" / "portable"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    version = "1.0.0"
-    zip_name = f"ShiniAdminTask_v1.0.0_portable.zip"
+    version = os.environ.get("SHINI_VERSION", "1.0.0").lstrip("v")
+    zip_name = f"ShiniAdminTask_v{version}_portable.zip"
     zip_path = output_dir / zip_name
 
     print(f"Creating portable ZIP: {zip_path}")
@@ -59,6 +59,13 @@ def create_portable_zip():
                         arcname = file_path.relative_to(project_root / "dist")
                         zipf.write(file_path, arcname)
                         print(f"  Added: {arcname}")
+
+        # License and attribution travel with every distribution
+        for doc in ("LICENSE", "NOTICE"):
+            doc_path = project_root / doc
+            if doc_path.exists():
+                zipf.write(doc_path, doc)
+                print(f"  Added: {doc}")
 
         # Add portable launcher with UAC elevation
         launcher_content = '''@echo off

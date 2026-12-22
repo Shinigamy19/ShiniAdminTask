@@ -888,6 +888,7 @@ dependencies = [
  "csv",
  "dashmap",
  "ferrisetw",
+ "libc",
  "ntapi",
  "parking_lot",
  "pyo3",

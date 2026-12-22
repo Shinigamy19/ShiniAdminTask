@@ -51,13 +51,17 @@ pub struct PySystem {
 impl PySystem {
     #[new]
     fn new() -> Self {
-        let mut system = System::new_all();
-        system.refresh_all();
+        // CPU + memory only: callers of PySystem never need disks, networks or
+        // process enumeration, and new_all()/refresh_all() would pay for them.
+        let mut system = System::new();
+        system.refresh_cpu();
+        system.refresh_memory();
         Self { system }
     }
 
     fn refresh(&mut self) {
-        self.system.refresh_all();
+        self.system.refresh_cpu();
+        self.system.refresh_memory();
     }
 
     fn get_info(&self) -> PyResult<PySystemInfo> {

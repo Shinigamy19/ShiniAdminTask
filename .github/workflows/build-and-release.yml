@@ -11,22 +11,32 @@ on:
         required: true
         type: string
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-
 jobs:
   build:
     runs-on: windows-latest
     permissions:
       contents: write
-      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $version = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_VERSION } else { $env:REF_NAME }
+          if (-not $version.StartsWith('v')) { $version = "v$version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "VERSION_NO_V=$($version.TrimStart('v'))" >> $env:GITHUB_ENV
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -36,6 +46,7 @@ jobs:
         working-directory: rust_core
 
       - name: Copy Rust core into project root
+        shell: pwsh
         run: Copy-Item rust_core\target\release\shini_core.dll shini_core.pyd -Force
 
       - name: Set up Python
@@ -52,69 +63,33 @@ jobs:
       - name: Run tests
         run: python -m pytest tests/ -q
 
-      - name: Determine version
-        id: version
+      - name: Build with PyInstaller
+        run: python -m PyInstaller ShiniAdminTask.spec --clean -y
+
+      - name: Smoke test executable
         shell: pwsh
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "VERSION=${{ github.event.inputs.version }}" >> $env:GITHUB_OUTPUT
-          } else {
-            "VERSION=${{ github.ref_name }}" >> $env:GITHUB_OUTPUT
-          }
-          "VERSION_NO_V=${{ steps.version.outputs.VERSION }}" >> $env:GITHUB_OUTPUT
-          "VERSION=${{ steps.version.outputs.VERSION }}" >> $env:GITHUB_OUTPUT
-
-      - name: Build with PyInstaller
-        run: |
-          pyinstaller --noconfirm --windowed --icon "assets/shini.ico" ^
-            --add-binary "shini_core.pyd;." ^
-            --hidden-import=win32service ^
-            --hidden-import=winreg ^
-            --hidden-import=psutil ^
-            --hidden-import=keyboard ^
-            --hidden-import=wmi ^
-            --hidden-import=aiohttp ^
-            --hidden-import=matplotlib ^
-            --hidden-import=PIL ^
-            --hidden-import=geoip2 ^
-            --hidden-import=yara ^
-            --name ShiniAdminTask main.py
-
-      - name: Copy icon to dist
-        run: |
-          copy assets\shini.ico dist\ShiniAdminTask\shini.ico
-
-      - name: Test executable
-        run: |
-          cd dist\ShiniAdminTask
-          timeout 15 ShiniAdminTask.exe || true
+          $process = Start-Process -FilePath "dist\ShiniAdminTask\ShiniAdminTask.exe" -PassThru
+          Start-Sleep -Seconds 10
+          if ($process.HasExited) { throw "ShiniAdminTask.exe exited early with code $($process.ExitCode)" }
+          Stop-Process -Id $process.Id -Force
 
       - name: Create portable ZIP
-        run: |
-          python packaging/create_portable.py
-
-      - name: Generate delta update (if previous version exists)
-        run: |
-          if exist dist\updates\previous_version.txt (
-            set /p OLD_VERSION=<dist\updates\previous_version.txt
-            python packaging\delta_updater.py ^
-              dist\updates\ShiniAdminTask_%OLD_VERSION%.exe ^
-              dist\ShiniAdminTask\ShiniAdminTask.exe ^
-              %OLD_VERSION% ^
-              %VERSION_NO_V% ^
-              -o dist\updates
-          )
+        env:
+          SHINI_VERSION: ${{ steps.version.outputs.version }}
+        run: python packaging/create_portable.py
 
       - name: Create SHA256 manifest
-        run: |
-          python packaging/sign_exe.py --dist-dir dist\ShiniAdminTask --output-manifest dist\ShiniAdminTask\SHA256SUMS.txt
+        run: python packaging/sign_exe.py --dist-dir dist\ShiniAdminTask --output-manifest dist\ShiniAdminTask\SHA256SUMS.txt
 
-      - name: Create release artifacts
+      - name: Collect release artifacts
+        shell: pwsh
         run: |
-          mkdir release_artifacts
-          copy dist\ShiniAdminTask\ShiniAdminTask.exe release_artifacts\ShiniAdminTask_v%VERSION_NO_V%_x64.exe
-          copy dist\portable\ShiniAdminTask_v1.0.0_portable.zip release_artifacts\ShiniAdminTask_v%VERSION_NO_V%_portable.zip
-          copy dist\ShiniAdminTask\SHA256SUMS.txt release_artifacts\SHA256SUMS.txt
+          New-Item -ItemType Directory -Force release_artifacts | Out-Null
+          Copy-Item "dist\ShiniAdminTask\ShiniAdminTask.exe" "release_artifacts\ShiniAdminTask_v$($env:VERSION_NO_V)_x64.exe"
+          Copy-Item "dist\portable\ShiniAdminTask_v$($env:VERSION_NO_V)_portable.zip" "release_artifacts\"
+          Copy-Item "dist\ShiniAdminTask\SHA256SUMS.txt" "release_artifacts\"
+          Copy-Item LICENSE, NOTICE "release_artifacts\"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -122,10 +97,6 @@ jobs:
           name: release-artifacts
           path: release_artifacts/
           retention-days: 30
-
-      - name: Store current version for next build
-        run: |
-          echo %VERSION_NO_V% > dist\updates\previous_version.txt
 
   release:
     needs: build
@@ -142,8 +113,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.build.outputs.VERSION }}
-          name: Release ${{ needs.build.outputs.VERSION }}
+          tag_name: ${{ needs.build.outputs.version }}
+          name: Release ${{ needs.build.outputs.version }}
           draft: false
           prerelease: false
           files: |

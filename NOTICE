@@ -1,0 +1,40 @@
+ShiniAdminTask
+Copyright (c) 2026 ShiniAdminTask Team
+https://github.com/Shinigamy19/ShiniAdminTask
+
+Required Notice: Copyright (c) 2026 ShiniAdminTask Team (https://github.com/Shinigamy19/ShiniAdminTask)
+
+## Attribution
+
+The `Required Notice:` line above is part of the license terms (PolyForm
+Noncommercial 1.0.0, "Notices"). Anyone who redistributes this software or a
+work based on it must pass it along. In addition, when you publish a copy or a
+modified version:
+
+- keep the name **ShiniAdminTask** visible and link back to the original
+  repository;
+- state clearly that your version is modified, if it is;
+- do not imply that the original authors endorse your version.
+
+## Third-party components
+
+This project is built with third-party software. Their licenses apply to them
+independently of this project's license:
+
+- **Qt 6** (The Qt Company) - LGPL-3.0 / GPL / commercial.
+- **PyQt6** (Riverbank Computing) - GPL-3.0 or a commercial Riverbank
+  license. Important: binaries that link PyQt6 and are distributed publicly
+  must satisfy the GPL or be covered by a commercial PyQt license. This
+  project's noncommercial license does not replace that obligation.
+- **psutil** (Giampaolo Rodola) - BSD-3-Clause.
+- **matplotlib** - Matplotlib license (PSF-based).
+- **Pillow** - HPND.
+- **YARA-Python** (VirusTotal) - Apache-2.0.
+- **geoip2** (MaxMind) - Apache-2.0.
+- **aiohttp** - Apache-2.0.
+- **Rust crates** - see `rust_core/Cargo.lock`; the main ones are pyo3
+  (Apache-2.0/MIT), sysinfo (MIT), rusqlite (MIT), windows-rs
+  (MIT/Apache-2.0), ferrisetw (MIT), chrono, serde and rayon
+  (MIT/Apache-2.0).
+
+Full texts for these components are distributed with their packages.

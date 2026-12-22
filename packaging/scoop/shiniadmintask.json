@@ -1,17 +1,17 @@
 {
   "version": "1.0.0",
   "description": "Advanced Windows Task Manager with AI-powered process management, hardware monitoring, and network analysis",
-  "homepage": "https://github.com/ShiniAdminTask/ShiniAdminTask",
-  "license": "AGPL-3.0-or-later",
-  "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe",
+  "homepage": "https://github.com/Shinigamy19/ShiniAdminTask",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe",
   "hash": "PLACEHOLDER_SHA256",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe",
+      "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe",
       "hash": "PLACEHOLDER_SHA256"
     },
     "arm64": {
-      "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_arm64.exe",
+      "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_arm64.exe",
       "hash": "PLACEHOLDER_SHA256"
     }
   },
@@ -27,16 +27,16 @@
     "shini_history.db"
   ],
   "checkver": {
-    "github": "https://github.com/ShiniAdminTask/ShiniAdminTask",
+    "github": "https://github.com/Shinigamy19/ShiniAdminTask",
     "regex": "v(?<version>[\\d.]+)"
   },
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_x64.exe"
+        "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_x64.exe"
       },
       "arm64": {
-        "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_arm64.exe"
+        "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_arm64.exe"
       }
     },
     "hash": {
@@ -47,10 +47,10 @@
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_x64.exe"
+        "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_x64.exe"
       },
       "arm64": {
-        "url": "https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_arm64.exe"
+        "url": "https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v$version/ShiniAdminTask_v$version_arm64.exe"
       }
     },
     "hash": {
@@ -58,4 +58,3 @@
     }
   }
 }
-PY

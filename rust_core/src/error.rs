@@ -14,6 +14,7 @@ pub enum ShiniError {
     #[error("Database error: {0}")]
     Database(#[from] rusqlite::Error),
     
+    #[cfg(windows)]
     #[error("Windows API error: {0}")]
     Windows(#[from] windows::core::Error),
     
@@ -76,6 +77,7 @@ impl From<ShiniError> for PyShiniError {
             ShiniError::Io(_) => "Io",
             ShiniError::Sysinfo(_) => "Sysinfo",
             ShiniError::Database(_) => "Database",
+            #[cfg(windows)]
             ShiniError::Windows(_) => "Windows",
             ShiniError::Json(_) => "Json",
             ShiniError::Anyhow(_) => "Anyhow",

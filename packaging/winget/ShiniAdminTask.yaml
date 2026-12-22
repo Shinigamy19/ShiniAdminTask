@@ -10,10 +10,10 @@ PublisherSupportUrl: https://github.com/ShiniAdminTask/issues
 Author: ShiniAdminTask Team
 PackageName: ShiniAdminTask
 PackageUrl: https://github.com/ShiniAdminTask
-License: AGPL-3.0-or-later
-LicenseUrl: https://github.com/ShiniAdminTask/blob/main/LICENSE
-Copyright: Copyright (c) 2024 ShiniAdminTask Team
-CopyrightUrl: https://github.com/ShiniAdminTask/blob/main/LICENSE
+License: PolyForm-Noncommercial-1.0.0
+LicenseUrl: https://github.com/Shinigamy19/ShiniAdminTask/blob/main/LICENSE
+Copyright: Copyright (c) 2026 ShiniAdminTask Team
+CopyrightUrl: https://github.com/Shinigamy19/ShiniAdminTask/blob/main/NOTICE
 ShortDescription: Advanced Windows Task Manager with AI-powered process management, hardware monitoring, and network analysis
 Description: |
   ShiniAdminTask is a modern, feature-rich replacement for Windows Task Manager.
@@ -57,7 +57,7 @@ Commands:
 InstallerType: exe
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe
+    InstallerUrl: https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_x64.exe
     InstallerSha256: PLACEHOLDER_SHA256
     Scope: machine
     InstallerSwitches:
@@ -72,7 +72,7 @@ Installers:
         Publisher: ShiniAdminTask
         InstallDate: 2024-12-15
   - Architecture: arm64
-    InstallerUrl: https://github.com/ShiniAdminTask/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_arm64.exe
+    InstallerUrl: https://github.com/Shinigamy19/ShiniAdminTask/releases/download/v1.0.0/ShiniAdminTask_v1.0.0_arm64.exe
     InstallerSha256: PLACEHOLDER_SHA256
     Scope: machine
     InstallerSwitches:
@@ -82,4 +82,3 @@ Installers:
 
 ManifestType: singleton
 ManifestVersion: 1.6.0
-PY

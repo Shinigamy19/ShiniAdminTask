@@ -5,6 +5,7 @@ pub mod process;
 pub mod history;
 pub mod hardware;
 pub mod system;
+#[cfg(windows)]
 pub mod etw;
 
 use pyo3::prelude::*;
@@ -29,6 +30,7 @@ fn shini_core(_py: Python, m: &PyModule) -> PyResult<()> {
     m.add_class::<system::PySystemInfo>()?;
     m.add_class::<system::PyLoadAverage>()?;
     m.add_class::<system::PyMemorySummary>()?;
+    #[cfg(windows)]
     m.add_class::<etw::PyEtwMonitor>()?;
     Ok(())
 }

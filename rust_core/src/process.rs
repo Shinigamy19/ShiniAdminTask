@@ -11,6 +11,7 @@ use sysinfo::{Process, ProcessStatus, System, Pid};
 
 /// Count threads per PID with one ToolHelp snapshot over all threads.
 /// sysinfo 0.30 does not expose a per-process thread count on Windows.
+#[cfg(windows)]
 fn thread_counts_by_pid() -> HashMap<u32, u32> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -40,9 +41,28 @@ fn thread_counts_by_pid() -> HashMap<u32, u32> {
     counts
 }
 
+/// Linux: every thread is a directory entry under /proc/<pid>/task.
+#[cfg(unix)]
+fn thread_counts_by_pid() -> HashMap<u32, u32> {
+    let mut counts = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if let Ok(tasks) = std::fs::read_dir(entry.path().join("task")) {
+                counts.insert(pid, tasks.count() as u32);
+            }
+        }
+    }
+    counts
+}
+
 /// Resolve the owning account name for a process via its access token
 /// (OpenProcessToken + LookupAccountSidW). Returns an empty string when the
 /// token cannot be read (protected processes).
+#[cfg(windows)]
 fn username_for_pid(pid: u32) -> String {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
@@ -109,6 +129,41 @@ fn username_for_pid(pid: u32) -> String {
         }
         String::new()
     }
+}
+
+/// Linux: effective UID from /proc/<pid>/status mapped through /etc/passwd
+/// (parsed once and cached).
+#[cfg(unix)]
+fn username_for_pid(pid: u32) -> String {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static PASSWD: OnceLock<HashMap<u32, String>> = OnceLock::new();
+    let users = PASSWD.get_or_init(|| {
+        let mut map = HashMap::new();
+        if let Ok(content) = std::fs::read_to_string("/etc/passwd") {
+            for line in content.lines() {
+                let mut parts = line.split(':');
+                let name = parts.next().unwrap_or("");
+                let _password = parts.next();
+                if let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
+                    map.insert(uid, name.to_string());
+                }
+            }
+        }
+        map
+    });
+
+    let uid = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find(|line| line.starts_with("Uid:"))
+                .and_then(|line| line.split_whitespace().nth(2).and_then(|v| v.parse::<u32>().ok()))
+        })
+        .unwrap_or(0);
+    users.get(&uid).cloned().unwrap_or_else(|| uid.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,8 +249,11 @@ pub struct PyProcessScanner {
 impl PyProcessScanner {
     #[new]
     fn new() -> Self {
-        let mut system = System::new_all();
-        system.refresh_all();
+        // Only the process table and CPU-time baseline are needed here:
+        // new_all()/refresh_all() also enumerate disks, networks, components
+        // and users, costing ~0.4s on the UI thread at startup.
+        let mut system = System::new();
+        system.refresh_processes();
         Self {
             system: Arc::new(Mutex::new(system)),
             idle_cpu_threshold: 1.0,
@@ -229,7 +287,12 @@ impl PyProcessScanner {
             let cpu_percent = proc.cpu_usage() as f64;
             let rss_bytes = proc.memory();
             let vms_bytes = proc.virtual_memory();
-            let num_threads = thread_counts.get(&pid_u32).copied().unwrap_or(0);
+            // sysinfo exposes per-process tasks on Linux; ToolHelp covers Windows.
+            let num_threads = proc
+                .tasks()
+                .map(|t| t.len() as u32)
+                .filter(|n| *n > 0)
+                .unwrap_or_else(|| thread_counts.get(&pid_u32).copied().unwrap_or(0));
             let parent_pid = proc.parent().map(|p| p.as_u32());
             let command_line = proc.cmd().join(" ");
 
@@ -303,7 +366,11 @@ impl PyProcessScanner {
             let cpu_percent = proc.cpu_usage() as f64;
             let rss_bytes = proc.memory();
             let vms_bytes = proc.virtual_memory();
-            let num_threads = thread_counts_by_pid().get(&pid).copied().unwrap_or(0);
+            let num_threads = proc
+                .tasks()
+                .map(|t| t.len() as u32)
+                .filter(|n| *n > 0)
+                .unwrap_or_else(|| thread_counts_by_pid().get(&pid).copied().unwrap_or(0));
             let parent_pid = proc.parent().map(|p| p.as_u32());
             let command_line = proc.cmd().join(" ");
             let is_system = self.is_system_process(&name, &exe);
@@ -328,6 +395,7 @@ impl PyProcessScanner {
         }
     }
 
+    #[cfg(windows)]
     fn set_priority(&self, pid: u32, priority: &str) -> PyResult<bool> {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Threading::{OpenProcess, SetPriorityClass, PROCESS_SET_INFORMATION};
@@ -350,6 +418,27 @@ impl PyProcessScanner {
         }
     }
 
+    /// Linux: map the Windows priority names onto nice values.
+    #[cfg(unix)]
+    fn set_priority(&self, pid: u32, priority: &str) -> PyResult<bool> {
+        let nice = match priority.to_lowercase().as_str() {
+            "idle" => 19,
+            "below_normal" => 10,
+            "normal" => 0,
+            "above_normal" => -5,
+            "high" => -10,
+            "realtime" => -20,
+            _ => return Err(pyo3::exceptions::PyValueError::new_err("Invalid priority")),
+        };
+        let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice) };
+        if rc == 0 {
+            Ok(true)
+        } else {
+            Err(PyIOError::new_err(std::io::Error::last_os_error().to_string()))
+        }
+    }
+
+    #[cfg(windows)]
     fn set_affinity(&self, pid: u32, cpu_mask: u64) -> PyResult<bool> {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Threading::{OpenProcess, SetProcessAffinityMask, PROCESS_SET_INFORMATION};
@@ -362,6 +451,31 @@ impl PyProcessScanner {
         }
     }
 
+    /// Linux: sched_setaffinity over a cpu_set_t-compatible bitmap
+    /// (16 x u64 on 64-bit; the struct fields are private in libc).
+    #[cfg(unix)]
+    fn set_affinity(&self, pid: u32, cpu_mask: u64) -> PyResult<bool> {
+        let mut bits = [0u64; 16];
+        for cpu in 0..64 {
+            if cpu_mask & (1u64 << cpu) != 0 {
+                bits[cpu / 64] |= 1u64 << (cpu % 64);
+            }
+        }
+        let rc = unsafe {
+            libc::sched_setaffinity(
+                pid as libc::pid_t,
+                std::mem::size_of::<[u64; 16]>(),
+                bits.as_ptr() as *const libc::cpu_set_t,
+            )
+        };
+        if rc == 0 {
+            Ok(true)
+        } else {
+            Err(PyIOError::new_err(std::io::Error::last_os_error().to_string()))
+        }
+    }
+
+    #[cfg(windows)]
     fn kill(&self, pid: u32) -> PyResult<bool> {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
@@ -371,6 +485,16 @@ impl PyProcessScanner {
             let result = TerminateProcess(handle, 1);
             let _ = windows::Win32::Foundation::CloseHandle(handle);
             Ok(result.is_ok())
+        }
+    }
+
+    #[cfg(unix)]
+    fn kill(&self, pid: u32) -> PyResult<bool> {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        if rc == 0 {
+            Ok(true)
+        } else {
+            Err(PyIOError::new_err(std::io::Error::last_os_error().to_string()))
         }
     }
 
@@ -388,6 +512,7 @@ impl PyProcessScanner {
         Ok(true)
     }
 
+    #[cfg(windows)]
     fn set_efficiency_mode(&self, pid: u32, on: bool) -> PyResult<bool> {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Threading::{OpenProcess, SetProcessInformation, SetPriorityClass, GetPriorityClass, PROCESS_SET_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_POWER_THROTTLING_STATE, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, ProcessPowerThrottling, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
@@ -416,6 +541,20 @@ impl PyProcessScanner {
                 let _ = windows::Win32::Foundation::CloseHandle(handle);
                 Ok(false)
             }
+        }
+    }
+
+    /// Linux analogue of Efficiency Mode: SCHED_IDLE while on, SCHED_OTHER off.
+    #[cfg(unix)]
+    fn set_efficiency_mode(&self, pid: u32, on: bool) -> PyResult<bool> {
+        let mut param: libc::sched_param = unsafe { std::mem::zeroed() };
+        param.sched_priority = 0;
+        let policy = if on { libc::SCHED_IDLE } else { libc::SCHED_OTHER };
+        let rc = unsafe { libc::sched_setscheduler(pid as libc::pid_t, policy, &param) };
+        if rc == 0 {
+            Ok(true)
+        } else {
+            Err(PyIOError::new_err(std::io::Error::last_os_error().to_string()))
         }
     }
 

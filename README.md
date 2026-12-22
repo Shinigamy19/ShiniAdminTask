@@ -6,14 +6,14 @@
 
 **A fast, modern, information-rich Windows task manager**
 
-[![Latest release](https://img.shields.io/github/v/release/ShiniAdminTask/ShiniAdminTask?include_prereleases&sort=semver&label=release&color=2f80ed)](https://github.com/ShiniAdminTask/ShiniAdminTask/releases)
-[![Downloads](https://img.shields.io/github/downloads/ShiniAdminTask/ShiniAdminTask/total?label=downloads&color=2ea44f)](https://github.com/ShiniAdminTask/ShiniAdminTask/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64%20%2F%20ARM64)-0078D4)](#-system-requirements)
-[![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](../LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/Shinigamy19/ShiniAdminTask?include_prereleases&sort=semver&label=release&color=2f80ed)](https://github.com/Shinigamy19/ShiniAdminTask/releases)
+[![Downloads](https://img.shields.io/github/downloads/Shinigamy19/ShiniAdminTask/total?label=downloads&color=2ea44f)](https://github.com/Shinigamy19/ShiniAdminTask/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20%2B%20Linux%20(experimental)-0078D4)](#-system-requirements)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange?logo=opensourceinitiative&logoColor=white)](LICENSE)
 
 <p align="center">
-  <a href="https://github.com/ShiniAdminTask/ShiniAdminTask/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/download/dark.svg"><img src="docs/images/download/light.svg" alt="Download"></picture></a>
-  <a href="https://github.com/ShiniAdminTask/ShiniAdminTask/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/website/dark.svg"><img src="docs/images/website/light.svg" alt="Website &amp; Live Demo"></picture></a>
+  <a href="https://github.com/Shinigamy19/ShiniAdminTask/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/download/dark.svg"><img src="docs/images/download/light.svg" alt="Download"></picture></a>
+  <a href="https://github.com/Shinigamy19/ShiniAdminTask/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/website/dark.svg"><img src="docs/images/website/light.svg" alt="Website &amp; Live Demo"></picture></a>
 </p>
 
 <p align="center">
@@ -138,7 +138,7 @@ Times are medians on an idle PC, from the mouse click (for a cold start, from la
 
 ## 📥 Download
 
-Get the latest release from [GitHub Releases](https://github.com/ShiniAdminTask/ShiniAdminTask/releases/latest) or the [official download page](https://shiniadmintask.com/download/).
+Get the latest release from [GitHub Releases](https://github.com/Shinigamy19/ShiniAdminTask/releases/latest) or the [official download page](https://shiniadmintask.com/download/).
 
 See [Installation and updates](docs-en/start/install.md) for the differences between the installed and portable versions, verifying downloads, and updating.
 
@@ -158,6 +158,7 @@ scoop install shiniadmintask
 
 - **Operating system**: Windows 10 version 22H2 (build 19045) or later, including Windows 11 (x64 and ARM64)
 - **Graphics**: a graphics device and driver supporting DirectX 11
+- **Linux (experimental)**: Ubuntu 24.04+ with Python 3.11+; Windows-only features degrade gracefully (see [Linux build](#linux-experimental))
 
 See [compatibility](docs-en/guide/hardware-data.md#system-compatibility) for tested Windows versions, feature differences, and permission requirements.
 
@@ -191,9 +192,9 @@ Official documentation is available in English (`docs-en/`) and Chinese (`docs/`
 
 ## 🤝 Community
 
-[![GitHub Discussions](https://img.shields.io/badge/GitHub-Discussions-181717?logo=github&logoColor=white)](https://github.com/ShiniAdminTask/ShiniAdminTask/discussions) [![QQ group](https://img.shields.io/badge/QQ%20group-123456789-12B7F5?logo=qq&logoColor=white)](https://qm.qq.com/q/123456789) [![Telegram channel](https://img.shields.io/badge/Telegram-%40shiniadmintask-26A5E4?logo=telegram&logoColor=white)](https://t.me/shiniadmintask)
+[![GitHub Discussions](https://img.shields.io/badge/GitHub-Discussions-181717?logo=github&logoColor=white)](https://github.com/Shinigamy19/ShiniAdminTask/discussions) [![QQ group](https://img.shields.io/badge/QQ%20group-123456789-12B7F5?logo=qq&logoColor=white)](https://qm.qq.com/q/123456789) [![Telegram channel](https://img.shields.io/badge/Telegram-%40shiniadmintask-26A5E4?logo=telegram&logoColor=white)](https://t.me/shiniadmintask)
 
-Ask usage questions in [GitHub Discussions](https://github.com/ShiniAdminTask/ShiniAdminTask/discussions/categories/q-a). Join the QQ group to report problems, suggest features, or share experiences with other users. The Telegram channel posts release updates and project news.
+Ask usage questions in [GitHub Discussions](https://github.com/Shinigamy19/ShiniAdminTask/discussions/categories/q-a). Join the QQ group to report problems, suggest features, or share experiences with other users. The Telegram channel posts release updates and project news.
 
 ## 🏗️ Build from source
 
@@ -212,17 +213,36 @@ Run the following commands in PowerShell from the repository root:
 
 For code checks, packaging the installer, and cleaning caches, see the [development guide](docs-en/development/README.md).
 
+### Linux (experimental)
+
+The Rust core, the UI and the data layer build and run on Linux (verified on Ubuntu via WSL). Windows-only capabilities degrade gracefully: services are read from systemd, startup apps from XDG autostart, and Efficiency Mode maps to `SCHED_IDLE`.
+
+```bash
+# Rust core (from rust_core/)
+cargo build --release
+cp target/release/libshini_core.so ../shini_core.so
+
+# Run from the repository root
+python3 main.py
+
+# Bundle (PyInstaller picks shini_core.so automatically)
+python3 -m PyInstaller ShiniAdminTask.spec --distpath dist-linux
+```
+
+Linux deliverables are produced locally: a one-dir bundle, a Debian package and an AppImage (see `odd/tasks/linux-port.md` for the exact commands).
+
 ## 🤝 Contributing
 
 Issues and pull requests are welcome; please read the [contributing guide](.github/contributing/CONTRIBUTING.en.md) first. Report security vulnerabilities privately as described in the [security policy](.github/SECURITY.md).
 
 ## 📄 License
 
-AGPL-3.0-or-later - see [LICENSE](../LICENSE) for details.
+PolyForm Noncommercial 1.0.0 with attribution: you may use, modify and share this project for noncommercial purposes; commercial use is not permitted, and the copyright/attribution notice must be preserved. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the full terms.
+
+Commercial licensing: contact the copyright holder through the repository.
 
 ---
 
 <div align="center">
 <sub>Built with ❤️ by the ShiniAdminTask Team</sub>
 </div>
-PY

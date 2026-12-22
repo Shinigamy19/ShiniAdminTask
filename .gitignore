@@ -12,6 +12,7 @@ rust_core/target/
 
 # Compiled Python extension
 shini_core.pyd
+shini_core.so
 
 # Local runtime data
 *.db
