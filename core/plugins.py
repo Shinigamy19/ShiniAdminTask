@@ -65,7 +65,10 @@ class CliMonitor(MonitorPlugin):
 
 
 def _subprocess_run(command: list[str], timeout: float):
-    return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout,
+        encoding="utf-8", errors="replace",
+    )
 
 
 def _parse_jsonl(out: str) -> list[dict]:

@@ -453,6 +453,16 @@ class MainWindow(QtWidgets.QMainWindow):
         builder(layout)
         self._restore_table_layouts()
 
+    def _make_columns_resizable(self, table, widths=None):
+        """Let the user resize and reorder every column (no auto-sized modes)."""
+        header = table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionsMovable(True)
+        header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
+        for column, width in (widths or {}).items():
+            table.setColumnWidth(column, width)
+        table.verticalHeader().setVisible(False)
+
     def _build_ui(self):
         central = QtWidgets.QWidget()
         self.setCentralWidget(central)
@@ -1046,7 +1056,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.potential_label.setText(f"Liberable (inactivos): {fmt_bytes(idle_rss)}")
 
     def _on_tab_changed(self, index):
-        """Build a lazy tab on first show; run the 1s chart sampler only on Rendimiento."""
+        """Build a lazy tab on first show and refresh its data on every activation."""
         widget = self.tabs.currentWidget()
         self._ensure_tab_built(widget)
         if widget is self.perf_widget:
@@ -1057,6 +1067,34 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.chart_timer.stop()
             self._stop_gpu_sampler()
+        self._refresh_active_tab(widget)
+
+    def _refresh_active_tab(self, widget):
+        """Pull fresh data for the tab the user just switched to (real-time view)."""
+        if widget is self.proc_widget:
+            handler = self.refresh
+        elif widget is self.svc_widget:
+            handler = self._refresh_services
+        elif widget is self.startup_widget:
+            handler = self._refresh_startup
+        elif widget is self.conn_widget:
+            handler = self._refresh_connections
+        elif widget is self.hist_widget:
+            handler = self._refresh_history
+        elif widget is self.hw_widget:
+            handler = self._refresh_hardware
+        elif widget is self.tree_widget:
+            handler = self._refresh_process_tree
+        elif widget is self.alerts_widget:
+            handler = self._refresh_alerts
+        elif widget is self.plugins_widget:
+            handler = self.refresh_plugins
+        else:
+            return
+        try:
+            handler()
+        except Exception:
+            pass
 
     def _add_perf_widget(self, widget):
         row, col = divmod(self._perf_next_cell, 3)
@@ -2237,11 +2275,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.svc_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.svc_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.svc_table.setSortingEnabled(True)
-        self.svc_table.horizontalHeader().setStretchLastSection(False)
-        self.svc_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for c in range(1, 5):
-            self.svc_table.horizontalHeader().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        self.svc_table.verticalHeader().setVisible(False)
+        self._make_columns_resizable(self.svc_table, {0: 260, 1: 300, 2: 130, 3: 120, 4: 70})
         layout.addWidget(self.svc_table, 1)
 
         btn_row = QtWidgets.QHBoxLayout()
@@ -2256,6 +2290,9 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_row.addWidget(self.svc_restart)
         btn_row.addStretch()
         layout.addLayout(btn_row)
+
+        # Show all the data as soon as the tab is opened
+        self._refresh_services()
 
     def _refresh_services(self):
         try:
@@ -2283,11 +2320,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     ]
                     for c, val in enumerate(vals):
                         item = QtWidgets.QTableWidgetItem(str(val))
-                        item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                        item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                         self.svc_table.setItem(row, c, item)
                         if c == 0:
                             item.setData(QtCore.Qt.ItemDataRole.UserRole, info.get('name', ''))
-                self.svc_table.resizeColumnsToContents()
             finally:
                 self.svc_table.setSortingEnabled(True)
         except Exception as e:
@@ -2333,11 +2369,10 @@ class MainWindow(QtWidgets.QMainWindow):
             vals = [unit, desc, f"{active} ({sub})", unit_files.get(unit, ""), ""]
             for c, val in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(str(val))
-                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 self.svc_table.setItem(row, c, item)
                 if c == 0:
                     item.setData(QtCore.Qt.ItemDataRole.UserRole, unit)
-        self.svc_table.resizeColumnsToContents()
 
     def _filter_services(self, text):
         text = text.lower()
@@ -2423,11 +2458,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.startup_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.startup_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.startup_table.setSortingEnabled(True)
-        self.startup_table.horizontalHeader().setStretchLastSection(False)
-        self.startup_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for c in range(1, 5):
-            self.startup_table.horizontalHeader().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        self.startup_table.verticalHeader().setVisible(False)
+        self._make_columns_resizable(self.startup_table, {0: 220, 1: 380, 2: 220, 3: 100, 4: 90})
         layout.addWidget(self.startup_table, 1)
 
         btn_row = QtWidgets.QHBoxLayout()
@@ -2443,6 +2474,9 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
+        # Show all the data as soon as the tab is opened
+        self._refresh_startup()
+
     def _refresh_startup(self):
         try:
             self.startup_table.setSortingEnabled(False)
@@ -2453,7 +2487,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     return
                 import winreg
                 # HKCU Run
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run") as key:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
                     i = 0
                     while True:
                         try:
@@ -2462,13 +2496,13 @@ class MainWindow(QtWidgets.QMainWindow):
                             self.startup_table.insertRow(row)
                             for c, val in enumerate([name, value, "HKCU\\Run", "Habilitado", "Registro"]):
                                 item = QtWidgets.QTableWidgetItem(str(val))
-                                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                                 self.startup_table.setItem(row, c, item)
                             i += 1
                         except OSError:
                             break
                 # HKLM Run
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run") as key:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run") as key:
                     i = 0
                     while True:
                         try:
@@ -2477,12 +2511,11 @@ class MainWindow(QtWidgets.QMainWindow):
                             self.startup_table.insertRow(row)
                             for c, val in enumerate([name, value, "HKLM\\Run", "Habilitado", "Registro"]):
                                 item = QtWidgets.QTableWidgetItem(str(val))
-                                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                                 self.startup_table.setItem(row, c, item)
                             i += 1
                         except OSError:
                             break
-                self.startup_table.resizeColumnsToContents()
             finally:
                 self.startup_table.setSortingEnabled(True)
         except Exception as e:
@@ -2560,9 +2593,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         str(entry), state, kind]
                 for c, val in enumerate(vals):
                     item = QtWidgets.QTableWidgetItem(str(val))
-                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                     self.startup_table.setItem(row, c, item)
-        self.startup_table.resizeColumnsToContents()
 
     def _startup_action_autostart(self, action, selected):
         import pathlib
@@ -2621,9 +2653,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 name = self.startup_table.item(idx.row(), 0).text()
                 location = self.startup_table.item(idx.row(), 2).text()
                 if location.startswith("HKCU"):
-                    key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, winreg.KEY_ALL_ACCESS)
+                    key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
                 else:
-                    key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, winreg.KEY_ALL_ACCESS)
+                    key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
                 if action == "disable":
                     winreg.DeleteValue(key, name)
                 elif action == "enable":
@@ -2667,11 +2699,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.conn_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.conn_table.setSortingEnabled(True)
-        self.conn_table.horizontalHeader().setStretchLastSection(False)
-        self.conn_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        for c in range(1, 8):
-            self.conn_table.horizontalHeader().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        self.conn_table.verticalHeader().setVisible(False)
+        self._make_columns_resizable(self.conn_table, {
+            0: 90, 1: 140, 2: 90, 3: 140, 4: 90, 5: 110, 6: 160, 7: 140,
+        })
         layout.addWidget(self.conn_table, 1)
 
         btn_row = QtWidgets.QHBoxLayout()
@@ -2686,18 +2716,22 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
+        # Show all the data as soon as the tab is opened
+        self._refresh_connections()
+
     def _refresh_connections(self):
         try:
             import psutil
+            self.conn_table.setSortingEnabled(False)
             self.conn_table.setRowCount(0)
             for conn in psutil.net_connections(kind='inet'):
                 if conn.pid is None:
-                    continue
-                try:
-                    p = psutil.Process(conn.pid)
-                    pname = p.name()
-                except Exception:
-                    pname = str(conn.pid)
+                    pname = ""
+                else:
+                    try:
+                        pname = psutil.Process(conn.pid).name()
+                    except Exception:
+                        pname = str(conn.pid)
                 row = self.conn_table.rowCount()
                 self.conn_table.insertRow(row)
                 laddr = f"{conn.laddr.ip}:{conn.laddr.port}" if conn.laddr else ""
@@ -2705,14 +2739,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 proto = "TCP" if conn.type == 1 else "UDP"
                 vals = [proto, laddr.split(":")[0] if ":" in laddr else laddr, laddr.split(":")[1] if ":" in laddr else "",
                         raddr.split(":")[0] if ":" in raddr else raddr, raddr.split(":")[1] if ":" in raddr else "",
-                        conn.status, f"{conn.pid} ({pname})"]
+                        conn.status, f"{conn.pid} ({pname})" if conn.pid else pname, ""]
                 for c, val in enumerate(vals):
                     item = QtWidgets.QTableWidgetItem(str(val))
-                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                     self.conn_table.setItem(row, c, item)
                     if c == 6:
                         item.setData(QtCore.Qt.ItemDataRole.UserRole, conn.pid)
-            self.conn_table.resizeColumnsToContents()
+            self.conn_table.setSortingEnabled(True)
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Error", f"No se pudieron leer conexiones: {e}")
 
@@ -2878,7 +2912,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             import winreg
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, winreg.KEY_ALL_ACCESS)
+                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
             if checked:
                 exe = sys.executable if sys.executable.endswith('.exe') else f'"{sys.executable}" "{sys.argv[0]}"'
                 winreg.SetValueEx(key, "ShiniAdminTask", 0, winreg.REG_SZ, exe)
@@ -3012,7 +3046,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             import winreg
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, winreg.KEY_ALL_ACCESS)
+                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
             if checked:
                 exe = sys.executable if sys.executable.endswith('.exe') else f'"{sys.executable}" "{sys.argv[0]}"'
                 winreg.SetValueEx(key, "ShiniAdminTask", 0, winreg.REG_SZ, exe)
@@ -3146,7 +3180,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             import winreg
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                r"Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", 0, winreg.KEY_ALL_ACCESS)
+                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
             if checked:
                 exe = sys.executable if sys.executable.endswith('.exe') else f'"{sys.executable}" "{sys.argv[0]}"'
                 winreg.SetValueEx(key, "ShiniAdminTask", 0, winreg.REG_SZ, exe)
@@ -3446,11 +3480,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.alerts_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.alerts_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.alerts_table.setSortingEnabled(True)
-        self.alerts_table.horizontalHeader().setStretchLastSection(False)
-        self.alerts_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for c in range(1, 7):
-            self.alerts_table.horizontalHeader().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        self.alerts_table.verticalHeader().setVisible(False)
+        self._make_columns_resizable(self.alerts_table, {
+            0: 180, 1: 90, 2: 80, 3: 70, 4: 90, 5: 100, 6: 90,
+        })
         layout.addWidget(self.alerts_table, 1)
 
         # Alert history
@@ -3462,7 +3494,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.alert_history_table.setHorizontalHeaderLabels(["Timestamp", "Alerta", "Valor", "Estado", "Accion"])
         self.alert_history_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.alert_history_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.alert_history_table.horizontalHeader().setStretchLastSection(True)
+        self._make_columns_resizable(self.alert_history_table, {
+            0: 150, 1: 180, 2: 80, 3: 90, 4: 80,
+        })
         layout.addWidget(self.alert_history_table, 1)
 
         btn_row = QtWidgets.QHBoxLayout()
@@ -3472,10 +3506,11 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
-        # Load default rules
+        # Load default rules and show the full state on open
         self.alert_rules = []
         self.alert_history = []
         self._load_alert_rules()
+        self._refresh_history_table()
 
     def _load_alert_rules(self):
         # Load from QSettings or use defaults
@@ -3483,6 +3518,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_alerts_table()
 
     def _refresh_alerts_table(self):
+        self.alerts_table.setSortingEnabled(False)
         self.alerts_table.setRowCount(len(self.alert_rules))
         for row, rule in enumerate(self.alert_rules):
             status = "Activa" if rule.enabled else "Desactivada"
@@ -3494,7 +3530,7 @@ class MainWindow(QtWidgets.QMainWindow):
             vals = [rule.name, rule.metric, rule.condition, str(rule.threshold), str(rule.duration_min), status, ""]
             for c, v in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(str(v))
-                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 if c == 5:  # Status column
                     if "DISPARADA" in str(v):
                         item.setForeground(QtGui.QColor("#f38ba8"))
@@ -3505,6 +3541,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.alerts_table.setItem(row, c, item)
                 if c == 0:
                     item.setData(QtCore.Qt.ItemDataRole.UserRole, rule)
+        self.alerts_table.setSortingEnabled(True)
 
     def _refresh_alerts(self):
         self._evaluate_alerts()
@@ -3549,30 +3586,6 @@ class MainWindow(QtWidgets.QMainWindow):
                         "status": "triggered",
                     })
 
-    def _refresh_alerts_table(self):
-        self.alerts_table.setRowCount(len(self.alert_rules))
-        for row, rule in enumerate(self.alert_rules):
-            status = "Activa" if rule.enabled else "Desactivada"
-            if rule.triggered and not rule.acknowledged:
-                status = "DISPARADA"
-            elif rule.triggered and rule.acknowledged:
-                status = "Reconocida"
-
-            vals = [rule.name, rule.metric, rule.condition, str(rule.threshold), str(rule.duration_min), status, ""]
-            for c, v in enumerate(vals):
-                item = QtWidgets.QTableWidgetItem(str(v))
-                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-                if c == 5:
-                    if "DISPARADA" in str(v):
-                        item.setForeground(QtGui.QColor("#f38ba8"))
-                        item.setBackground(QtGui.QColor("#3b1d2a"))
-                    elif "Reconocida" in str(v):
-                        item.setForeground(QtGui.QColor("#a6e3a1"))
-                        item.setBackground(QtGui.QColor("#1e3a2a"))
-                self.alerts_table.setItem(row, c, item)
-                if c == 0:
-                    item.setData(QtCore.Qt.ItemDataRole.UserRole, rule)
-
     def _refresh_history_table(self):
         self.alert_history_table.setRowCount(len(self.alert_history))
         for row, entry in enumerate(self.alert_history):
@@ -3580,7 +3593,7 @@ class MainWindow(QtWidgets.QMainWindow):
             vals = [ts, entry["rule_name"], f"{entry['value']:.1f}", entry["status"], ""]
             for c, v in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(str(v))
-                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 self.alert_history_table.setItem(row, c, item)
 
     def _add_alert_rule(self):
@@ -4024,13 +4037,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.setSortingEnabled(True)
         self.tree.setAlternatingRowColors(True)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for c in range(1, 6):
-            self.tree.header().setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        tree_header = self.tree.header()
+        tree_header.setStretchLastSection(False)
+        tree_header.setSectionsMovable(True)
+        tree_header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
+        for c, w in ((0, 260), (1, 70), (2, 70), (3, 90), (4, 60), (5, 90)):
+            self.tree.setColumnWidth(c, w)
         self.tree.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_tree_context_menu)
         layout.addWidget(self.tree, 1)
+
+        # Show all the data as soon as the tab is opened
+        self._refresh_process_tree()
 
     def _refresh_process_tree(self):
         try:
@@ -4040,6 +4058,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Error", f"No se pudo leer arbol de procesos: {e}")
 
     def _populate_process_tree(self, procs):
+        self.tree.setSortingEnabled(False)
         self.tree.clear()
 
         # Build PID map and parent-child relationships
@@ -4064,6 +4083,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._add_tree_item(self.tree.invisibleRootItem(), pid_map[root_pid], children, pid_map)
 
         self.tree.expandAll()
+        self.tree.setSortingEnabled(True)
 
     def _add_tree_item(self, parent_item, proc, children, pid_map):
         item = QtWidgets.QTreeWidgetItem(parent_item)
@@ -4086,9 +4106,9 @@ class MainWindow(QtWidgets.QMainWindow):
             for c in range(6):
                 item.setBackground(c, QtGui.QColor("#6bcb77"))
 
-        # Center align numeric columns
-        for c in range(1, 6):
-            item.setTextAlignment(c, QtCore.Qt.AlignmentFlag.AlignCenter)
+        # Left-align every column, like the rest of the app
+        for c in range(6):
+            item.setTextAlignment(c, QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter)
 
         item.setData(0, QtCore.Qt.ItemDataRole.UserRole, proc.pid)
 
