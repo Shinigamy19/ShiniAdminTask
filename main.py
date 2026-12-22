@@ -84,6 +84,7 @@ def main():
                 pass
         app = QtWidgets.QApplication(sys.argv)
         app.setApplicationName("ShiniAdminTask")
+        app.setQuitOnLastWindowClosed(False)
         app.setStyle("Fusion")
         win = MainWindow(start_tab=TAB_WIDGETS.get(args.tab, ""))
         if args.minimized:

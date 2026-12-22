@@ -356,6 +356,21 @@ DEFAULT_ALERT_RULES = [
 
 
 
+# Keyboard shortcuts: user-remappable and persisted in QSettings.
+DEFAULT_KEYMAP = {
+    "command_palette": "Ctrl+K",
+    "refresh": "F5",
+    "focus_search": "Ctrl+F",
+    "global_toggle": "Ctrl+Alt+Esc",
+}
+KEYMAP_LABELS = {
+    "command_palette": "Paleta de comandos",
+    "refresh": "Refrescar procesos",
+    "focus_search": "Buscar proceso",
+    "global_toggle": "Mostrar/ocultar ventana (global)",
+}
+
+
 class MainWindow(QtWidgets.QMainWindow):
     # Tables whose column widths/sort order persist across sessions.
     _TABLE_LAYOUTS = (
@@ -404,6 +419,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_ui()
         self._apply_style()
 
+        self.keymap = self._load_keymap()
+        self._shortcuts = {}
+        self._active_global_hotkey = None
+        self._install_shortcuts()
+
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(5000)
@@ -437,9 +457,11 @@ class MainWindow(QtWidgets.QMainWindow):
         tray_menu = QtWidgets.QMenu()
         show_act = tray_menu.addAction("Mostrar")
         show_act.triggered.connect(self.showNormal)
+        about_act = tray_menu.addAction("Acerca de")
+        about_act.triggered.connect(lambda *_: self.tabs.setCurrentWidget(self.settings_widget))
         tray_menu.addSeparator()
         quit_act = tray_menu.addAction("Salir")
-        quit_act.triggered.connect(QtWidgets.QApplication.instance().quit)
+        quit_act.triggered.connect(self._quit_app)
         self.tray.setContextMenu(tray_menu)
         self.tray.show()
         self.tray.activated.connect(self._tray_activated)
@@ -454,12 +476,17 @@ class MainWindow(QtWidgets.QMainWindow):
             QtCore.QTimer.singleShot(0, self._register_hotkey)
 
     def _register_hotkey(self):
-        if not HAS_KEYBOARD:
+        if not HAS_KEYBOARD or self._active_global_hotkey:
+            return
+        sequence = self._to_keyboard_syntax(
+            self.keymap.get("global_toggle", DEFAULT_KEYMAP["global_toggle"]))
+        if not sequence:
             return
         try:
-            keyboard.add_hotkey('ctrl+alt+esc', self._toggle_window)
+            keyboard.add_hotkey(sequence, self._toggle_window)
+            self._active_global_hotkey = sequence
         except Exception:
-            pass
+            self._active_global_hotkey = None
 
     def _load_icon(self) -> QtGui.QIcon:
         """Load app icon from assets, working in dev and PyInstaller bundles."""
@@ -578,10 +605,6 @@ class MainWindow(QtWidgets.QMainWindow):
         # Hardware tab
         self._add_lazy_tab("hw_widget", "Hardware", self._build_hardware_tab)
 
-        # Settings tab
-        self._add_lazy_tab("settings_widget", "Configuracion", self._build_settings_tab,
-                          margins=(10, 10, 10, 10), spacing=10)
-
         # Process Tree tab
         self._add_lazy_tab("tree_widget", "Arbol de Procesos", self._build_process_tree_tab)
 
@@ -590,6 +613,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Plugins tab (external workload monitors: WSL/Docker/Kubernetes)
         self._add_lazy_tab("plugins_widget", "Plugins", self._build_plugins_tab)
+
+        # Settings tab (last, after Plugins)
+        self._add_lazy_tab("settings_widget", "Configuracion", self._build_settings_tab,
+                          margins=(10, 10, 10, 10), spacing=10)
 
         if self._start_tab:
             self.tabs.setCurrentWidget(getattr(self, self._start_tab))
@@ -2984,10 +3011,59 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sett_compact.toggled.connect(self._toggle_compact_mode)
         gl.addRow("Modo compacto:", self.sett_compact)
 
+        # Keyboard shortcuts (remappable)
+        keys_group = QtWidgets.QGroupBox("Atajos de teclado")
+        keys_layout = QtWidgets.QVBoxLayout(keys_group)
+        self.shortcuts_table = QtWidgets.QTableWidget(0, 2)
+        self.shortcuts_table.setHorizontalHeaderLabels(["Accion", "Atajo"])
+        self.shortcuts_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.shortcuts_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.shortcuts_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.shortcuts_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.shortcuts_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.shortcuts_table.verticalHeader().setVisible(False)
+        keys_layout.addWidget(self.shortcuts_table)
+        keys_buttons = QtWidgets.QHBoxLayout()
+        edit_btn = QtWidgets.QPushButton("Cambiar atajo")
+        edit_btn.clicked.connect(self._edit_shortcut)
+        reset_btn = QtWidgets.QPushButton("Restablecer")
+        reset_btn.clicked.connect(self._reset_keymap)
+        keys_buttons.addWidget(edit_btn)
+        keys_buttons.addWidget(reset_btn)
+        keys_buttons.addStretch()
+        keys_layout.addLayout(keys_buttons)
+        layout.addWidget(keys_group)
+
+        # Creator and donation channels
+        about = QtWidgets.QGroupBox("Acerca de / Donaciones")
+        about_layout = QtWidgets.QVBoxLayout(about)
+        about_label = QtWidgets.QLabel(self._about_html())
+        about_label.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        about_label.setWordWrap(True)
+        about_label.setOpenExternalLinks(True)
+        about_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
+        about_layout.addWidget(about_label)
+        layout.addWidget(about)
+
         layout.addStretch()
 
         self._load_settings()
         self._update_tm_button()
+
+    def _about_html(self):
+        return (
+            "<b>Creador:</b> Shinigamy19<br>"
+            "<b>Sitio web:</b> <a href='https://shinigamy19.tech'>shinigamy19.tech</a><br>"
+            "<b>GitHub:</b> <a href='https://github.com/Shinigamy19'>github.com/Shinigamy19</a><br>"
+            "<b>Repositorio:</b> <a href='https://github.com/Shinigamy19/ShiniAdminTask'>github.com/Shinigamy19/ShiniAdminTask</a><br>"
+            "<b>Contacto:</b> <a href='mailto:erosbenitezd@gmail.com'>erosbenitezd@gmail.com</a>"
+            "<h3 style='margin-bottom:2px'>Donaciones</h3>"
+            "<a href='https://cafecito.app/shinigamy19'>Cafecito</a> &middot; "
+            "<a href='https://ceneka.net/mp/d/shinigamy19'>Mercado Pago</a> &middot; "
+            "<a href='https://www.paypal.me/shinigamy19'>PayPal</a> &middot; "
+            "<a href='https://www.patreon.com/shinigamy19'>Patreon</a> &middot; "
+            "<a href='https://ko-fi.com/shinigamy19'>Ko-fi</a>"
+        )
 
     def _load_settings(self):
         pass
@@ -3002,17 +3078,22 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tray.hide()
 
     def _toggle_hotkey(self, checked):
-        if HAS_KEYBOARD:
-            if checked:
-                try:
-                    keyboard.add_hotkey('ctrl+alt+esc', self._toggle_window)
-                except:
-                    pass
-            else:
-                try:
-                    keyboard.remove_hotkey('ctrl+alt+esc')
-                except:
-                    pass
+        if not HAS_KEYBOARD:
+            return
+        sequence = self._to_keyboard_syntax(
+            self.keymap.get("global_toggle", DEFAULT_KEYMAP["global_toggle"]))
+        if checked:
+            try:
+                keyboard.add_hotkey(sequence, self._toggle_window)
+                self._active_global_hotkey = sequence
+            except Exception:
+                pass
+        else:
+            try:
+                keyboard.remove_hotkey(sequence)
+            except Exception:
+                pass
+            self._active_global_hotkey = None
 
     def _toggle_autostart(self, checked):
         try:
@@ -4049,11 +4130,107 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 
-    def _setup_command_palette(self):
-        """Setup Ctrl+K command palette."""
-        self.command_palette_shortcut = QtGui.QShortcut(
-            QtGui.QKeySequence("Ctrl+K"), self)
-        self.command_palette_shortcut.activated.connect(self._show_command_palette)
+    # ---- Remappable keyboard shortcuts ----
+
+    def _load_keymap(self):
+        settings = QtCore.QSettings("ShiniAdminTask", "ShiniAdminTask")
+        keymap = dict(DEFAULT_KEYMAP)
+        for action in DEFAULT_KEYMAP:
+            value = settings.value(f"keymap/{action}")
+            if value:
+                keymap[action] = str(value)
+        return keymap
+
+    def _save_keymap(self):
+        settings = QtCore.QSettings("ShiniAdminTask", "ShiniAdminTask")
+        for action, sequence in self.keymap.items():
+            settings.setValue(f"keymap/{action}", sequence)
+
+    _KEYBOARD_MODIFIERS = {
+        "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift",
+        "meta": "windows", "win": "windows",
+    }
+
+    def _to_keyboard_syntax(self, qt_sequence: str) -> str:
+        """Convert a Qt sequence ('Ctrl+Alt+Esc') to the `keyboard` syntax."""
+        parts = [part for part in str(qt_sequence).replace("+", " ").split() if part]
+        return "+".join(self._KEYBOARD_MODIFIERS.get(p.lower(), p.lower()) for p in parts)
+
+    def _install_shortcuts(self):
+        """(Re)bind in-app shortcuts from the current keymap."""
+        handlers = {
+            "command_palette": self._show_command_palette,
+            "refresh": self.refresh,
+            "focus_search": self.search_box.setFocus,
+        }
+        for action, handler in handlers.items():
+            sequence = self.keymap.get(action, DEFAULT_KEYMAP[action])
+            shortcut = self._shortcuts.get(action)
+            if shortcut is None:
+                shortcut = QtGui.QShortcut(self)
+                shortcut.setContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+                self._shortcuts[action] = shortcut
+            try:
+                shortcut.activated.disconnect()
+            except Exception:
+                pass
+            shortcut.setKey(QtGui.QKeySequence(sequence))
+            shortcut.activated.connect(handler)
+        # Rebind the global hotkey if it is already registered
+        if self._active_global_hotkey:
+            try:
+                keyboard.remove_hotkey(self._active_global_hotkey)
+            except Exception:
+                pass
+            self._active_global_hotkey = None
+            self._register_hotkey()
+
+    def _refresh_shortcuts_table(self):
+        table = getattr(self, 'shortcuts_table', None)
+        if table is None:
+            return
+        table.setSortingEnabled(False)
+        table.setRowCount(len(DEFAULT_KEYMAP))
+        for row, action in enumerate(DEFAULT_KEYMAP):
+            label = QtWidgets.QTableWidgetItem(KEYMAP_LABELS.get(action, action))
+            sequence = QtWidgets.QTableWidgetItem(self.keymap.get(action, ''))
+            sequence.setData(QtCore.Qt.ItemDataRole.UserRole, action)
+            table.setItem(row, 0, label)
+            table.setItem(row, 1, sequence)
+
+    def _edit_shortcut(self):
+        table = getattr(self, 'shortcuts_table', None)
+        if table is None:
+            return
+        selected = table.selectionModel().selectedRows()
+        if not selected:
+            return
+        action = table.item(selected[0].row(), 1).data(QtCore.Qt.ItemDataRole.UserRole)
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle(f"Atajo para {KEYMAP_LABELS.get(action, action)}")
+        dlg_layout = QtWidgets.QVBoxLayout(dlg)
+        dlg_layout.addWidget(QtWidgets.QLabel("Presiona la combinacion nueva:"))
+        edit = QtWidgets.QKeySequenceEdit(QtGui.QKeySequence(self.keymap.get(action, '')))
+        dlg_layout.addWidget(edit)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok |
+            QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        dlg_layout.addWidget(buttons)
+        if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            sequence = edit.keySequence().toString()
+            if sequence:
+                self.keymap[action] = sequence
+                self._save_keymap()
+                self._install_shortcuts()
+                self._refresh_shortcuts_table()
+
+    def _reset_keymap(self):
+        self.keymap = dict(DEFAULT_KEYMAP)
+        self._save_keymap()
+        self._install_shortcuts()
+        self._refresh_shortcuts_table()
 
     def _show_command_palette(self):
         """Show command palette for quick actions."""
@@ -4312,12 +4489,26 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, event):
         self._save_layout()
-        if self.tray.isVisible():
-            event.ignore()
-            self.hide()
-            self.tray.showMessage("ShiniAdminTask", "La aplicacion sigue ejecutandose en la bandeja.", QtWidgets.QSystemTrayIcon.MessageIcon.Information, 2000)
-        else:
+        if getattr(self, '_quitting', False):
             super().closeEvent(event)
+            return
+        # Closing the window keeps the app in the background (tray/hotkey);
+        # only the tray "Salir" action really quits.
+        event.ignore()
+        if QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            self.hide()
+            if not getattr(self, '_tray_hint_shown', False):
+                self._tray_hint_shown = True
+                self.tray.showMessage(
+                    "ShiniAdminTask",
+                    "La aplicacion sigue ejecutandose en segundo plano. Usa el icono de la bandeja para volver.",
+                    QtWidgets.QSystemTrayIcon.MessageIcon.Information, 2500)
+        else:
+            self.showMinimized()
+
+    def _quit_app(self):
+        self._quitting = True
+        QtWidgets.QApplication.instance().quit()
 
     @staticmethod
     def _fmt_uptime(seconds):
